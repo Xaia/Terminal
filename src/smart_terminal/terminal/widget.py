@@ -20,7 +20,67 @@ from ptyprocess import PtyProcess
 from pyte import Screen, Stream
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize
 from PyQt6.QtGui import QFont, QTextCursor, QKeyEvent
+from dataclasses import dataclass, field
+from PyQt6.QtCore import QMimeData
+from PyQt6.QtGui import QClipboard, QGuiApplication
 from PyQt6.QtWidgets import QTextEdit, QWidget, QVBoxLayout
+
+
+class TerminalTextEdit(QTextEdit):
+    """Custom QTextEdit that always copies plain text (no HTML)."""
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        """Force plain text only when copying."""
+        mime = QMimeData()
+        text = self.textCursor().selectedText().replace('\u2029', '\n')
+        mime.setText(text)
+        return mime
+
+    def copy(self) -> None:
+        """Copy selection as plain text to clipboard."""
+        if self.textCursor().hasSelection():
+            text = self.textCursor().selectedText().replace('\u2029', '\n')
+            QGuiApplication.clipboard().setText(text, QClipboard.Mode.Clipboard)
+
+
+@dataclass
+class TerminalTheme:
+    """Theme definition for the terminal widget."""
+    name: str
+    background: str
+    foreground: str
+    # 16-color palette (0-7 normal, 8-15 bright)
+    palette: list[str] = field(default_factory=list)
+    selection_bg: str = "#264f78"
+    cursor_color: str = "#aaaaaa"
+
+
+# Built-in themes
+DARK_THEME = TerminalTheme(
+    name="Dark",
+    background="#1e1e1e",
+    foreground="#d4d4d4",
+    palette=[
+        "#000000", "#cd0000", "#00cd00", "#cdcd00",  # 0-3
+        "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",  # 4-7
+        "#7f7f7f", "#ff0000", "#00ff00", "#ffff00",  # 8-11
+        "#5c5cff", "#ff00ff", "#00ffff", "#ffffff",  # 12-15
+    ],
+    selection_bg="#264f78",
+)
+
+LIGHT_THEME = TerminalTheme(
+    name="Light",
+    background="#f5f5f5",
+    foreground="#1e1e1e",
+    palette=[
+        "#000000", "#aa0000", "#00aa00", "#aa5500",
+        "#0000aa", "#aa00aa", "#00aaaa", "#aaaaaa",
+        "#555555", "#ff5555", "#55ff55", "#ffff55",
+        "#5555ff", "#ff55ff", "#55ffff", "#ffffff",
+    ],
+    selection_bg="#b3d9ff",
+)
 
 
 class TerminalWidget(QWidget):
@@ -28,9 +88,10 @@ class TerminalWidget(QWidget):
 
     title_changed = pyqtSignal(str)
 
-    def __init__(self, shell: str = "/bin/bash", parent: Optional[QWidget] = None) -> None:
+    def __init__(self, shell: str = "/bin/bash", theme: TerminalTheme | None = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.shell = shell
+        self.theme: TerminalTheme = theme or DARK_THEME
 
         self._process: Optional[PtyProcess] = None
         self._screen: Optional[Screen] = None
@@ -42,23 +103,45 @@ class TerminalWidget(QWidget):
         self._setup_ui()
         self._start_shell()
 
+    def set_theme(self, theme: TerminalTheme) -> None:
+        """Change the terminal theme at runtime."""
+        self.theme = theme
+        self.text_edit.setStyleSheet(f"""
+            QTextEdit {{
+                background-color: {self.theme.background};
+                color: {self.theme.foreground};
+                border: none;
+                padding: 4px;
+                selection-background-color: {self.theme.selection_bg};
+            }}
+        """)
+        # Force a re-render with new colors
+        self._last_html = ""
+        if self._screen:
+            self._screen.dirty.update(range(self._screen.lines))
+
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.text_edit = QTextEdit()
-        self.text_edit.setReadOnly(True)   # Display only - we handle all input ourselves
+        self.text_edit = TerminalTextEdit()
+        self.text_edit.setReadOnly(True)
         self.text_edit.setFont(QFont("JetBrains Mono", 11))
-        self.text_edit.setStyleSheet("""
-            QTextEdit {
-                background-color: #1e1e1e;
-                color: #d4d4d4;
+        self.text_edit.setStyleSheet(f"""
+            QTextEdit {{
+                background-color: {self.theme.background};
+                color: {self.theme.foreground};
                 border: none;
                 padding: 4px;
-                selection-background-color: #264f78;
-            }
+                selection-background-color: {self.theme.selection_bg};
+            }}
         """)
         self.text_edit.setCursorWidth(2)
+        # Improve selection/copy behavior
+        self.text_edit.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse |
+            Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
 
         layout.addWidget(self.text_edit)
 
@@ -186,7 +269,7 @@ class TerminalWidget(QWidget):
             fg, bg = bg, fg
 
         style["color"] = fg
-        if bg != "#1e1e1e":  # only set background if non-default
+        if bg != self.theme.background:
             style["background-color"] = bg
 
         if char.bold:
@@ -201,41 +284,61 @@ class TerminalWidget(QWidget):
         return style
 
     def _resolve_color(self, color: str | int | tuple, default: str) -> str:
-        """Map pyte color names / codes to CSS hex colors."""
+        """Map pyte color names / codes to CSS hex colors using the current theme."""
         if color in (None, "default", ""):
             return default
 
-        # Named colors (basic + bright)
-        color_map = {
-            "black": "#000000", "red": "#cd0000", "green": "#00cd00", "brown": "#cdcd00",
-            "blue": "#0000ee", "magenta": "#cd00cd", "cyan": "#00cdcd", "white": "#e5e5e5",
-            "brightblack": "#7f7f7f", "brightred": "#ff0000", "brightgreen": "#00ff00",
-            "brightbrown": "#ffff00", "brightblue": "#5c5cff", "brightmagenta": "#ff00ff",
-            "brightcyan": "#00ffff", "brightwhite": "#ffffff",
-        }
-
+        # 1. Named colors (use theme palette when possible)
         if isinstance(color, str):
-            return color_map.get(color.lower(), default)
+            name = color.lower()
+            name_map = {
+                "black": 0, "red": 1, "green": 2, "brown": 3, "yellow": 3,
+                "blue": 4, "magenta": 5, "cyan": 6, "white": 7,
+                "brightblack": 8, "brightred": 9, "brightgreen": 10,
+                "brightbrown": 11, "yellow": 11, "brightblue": 12,
+                "brightmagenta": 13, "brightcyan": 14, "brightwhite": 15,
+            }
+            if name in name_map:
+                idx = name_map[name]
+                if idx < len(self.theme.palette):
+                    return self.theme.palette[idx]
+            return default
 
+        # 2. 256-color palette (accurate xterm colors)
         if isinstance(color, int):
-            # Very rough 256-color approximation (good enough for first version)
-            if color < 16:
-                return list(color_map.values())[color]
-            elif color < 232:
-                # 6x6x6 cube
-                r = (color - 16) // 36
-                g = ((color - 16) % 36) // 6
-                b = (color - 16) % 6
-                return f"#{r*40+55:02x}{g*40+55:02x}{b*40+55:02x}"
-            else:
-                gray = (color - 232) * 10 + 8
-                return f"#{gray:02x}{gray:02x}{gray:02x}"
+            return self._get_256_color(color)
 
+        # 3. Truecolor (RGB tuple or list)
         if isinstance(color, (list, tuple)) and len(color) == 3:
-            r, g, b = color
+            r, g, b = [max(0, min(255, int(c))) for c in color]
             return f"#{r:02x}{g:02x}{b:02x}"
 
         return default
+
+    def _get_256_color(self, index: int) -> str:
+        """Return accurate hex color for xterm 256-color index."""
+        if index < 16:
+            # Use theme palette for the first 16 colors
+            if index < len(self.theme.palette):
+                return self.theme.palette[index]
+            return "#000000"
+
+        if 16 <= index <= 231:
+            # 6x6x6 color cube (216 colors)
+            index -= 16
+            r = (index // 36) % 6
+            g = (index // 6) % 6
+            b = index % 6
+            # Standard xterm ramp: 0, 95, 135, 175, 215, 255
+            ramp = [0, 95, 135, 175, 215, 255]
+            return f"#{ramp[r]:02x}{ramp[g]:02x}{ramp[b]:02x}"
+
+        if 232 <= index <= 255:
+            # Grayscale ramp (24 shades)
+            gray = 8 + (index - 232) * 10
+            return f"#{gray:02x}{gray:02x}{gray:02x}"
+
+        return "#000000"
 
     def _make_span(self, style: dict, text: str) -> str:
         """Create an HTML span with the given inline style."""
