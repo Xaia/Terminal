@@ -122,25 +122,25 @@ class CommandCategorizer:
             return self._heuristic_fallback(command)
 
     def _build_prompt(self, command: Command) -> str:
-        """Prompt tuned for small models. Strongly pushes package managers into the 'package' category."""
-        return f"""You are an expert at classifying Linux shell commands.
+        """Prompt that allows the LLM to create sensible new categories (e.g. nvidia, gpu, bluetooth) when appropriate."""
+        return f"""You are an expert at understanding and organizing Linux shell commands.
 
 Command: {command.command}
-Directory: {command.cwd}
+Working directory: {command.cwd}
 
-Choose the best category from this list:
-git, docker, kubernetes, python, system, network, file, database, security, package, other
+Task:
+- Choose or create a short, sensible category for this command.
+- Prefer common categories when they fit well: git, docker, kubernetes, python, system, network, file, database, security, package.
+- If the command relates to specific hardware, tools, or domains (e.g. nvidia, gpu, bluetooth, audio, webcam, printer, virtualization, etc.), create a clear new category like "nvidia", "gpu", "bluetooth", etc.
+- Use "subcategory" when it adds useful detail (e.g. nvidia → "query" or "settings").
+- Write a clear one-sentence "description".
 
-**Important rule:** Commands using dnf, yum, apt, apt-get, pacman, zypper, flatpak, or snap must use category="package".
-
-Provide a useful "subcategory" when possible (update, install, remove, search, etc.).
-
-Return ONLY this exact JSON (no extra text):
+Return ONLY valid JSON in this exact format (nothing else):
 {{
-  "category": "package",
-  "subcategory": "update",
-  "tags": ["system"],
-  "description": "One clear sentence describing what the command does."
+  "category": "nvidia",
+  "subcategory": "query",
+  "tags": ["gpu", "monitoring"],
+  "description": "Displays detailed information about NVIDIA GPUs, processes, and memory usage."
 }}
 """
 
@@ -324,15 +324,21 @@ Only output the JSON array. Do not add explanations outside the array.
 
         prompt = f"""User is looking for help with: "{query}"
 
-Suggest up to {max_results} useful shell commands.
-For each, give:
+Suggest up to {max_results} useful, practical shell commands.
+For each command provide:
 - command
-- description (one sentence)
+- description (one clear sentence)
 - why (short reason it's relevant)
+- category (use common ones like package, system, nvidia, gpu, etc. or create a sensible short one)
 
-Return as JSON array only:
+Return ONLY a JSON array:
 [
-  {{"command": "...", "description": "...", "why": "..."}},
+  {{
+    "command": "nvidia-smi -l 1",
+    "description": "Continuously monitors NVIDIA GPU status every second.",
+    "why": "Useful for watching GPU usage in real time.",
+    "category": "nvidia"
+  }},
   ...
 ]
 """
@@ -391,6 +397,10 @@ Return as JSON array only:
             return CategorizationResult(category="system", tags=["admin"])
         if any(x in cmd for x in ["ssh ", "scp ", "rsync", "curl ", "wget ", "nmap", "ping "]):
             return CategorizationResult(category="network", tags=["net"])
+
+        # Hardware / GPU related
+        if any(x in cmd for x in ["nvidia", "nvidia-smi", "nvidia-settings", "lspci", "lshw"]):
+            return CategorizationResult(category="nvidia", tags=["gpu", "hardware"])
         if any(x in cmd for x in ["ls ", "find ", "grep ", "awk ", "sed ", "cat ", "cp ", "mv ", "rm ", "mkdir", "chmod", "chown"]):
             return CategorizationResult(category="file", tags=["fs"])
 
