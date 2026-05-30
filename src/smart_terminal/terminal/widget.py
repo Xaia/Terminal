@@ -88,6 +88,9 @@ class TerminalWidget(QWidget):
 
     title_changed = pyqtSignal(str)
 
+    # Emitted when we detect that the user submitted a command (on Enter)
+    command_submitted = pyqtSignal(str, str)  # (command_text, cwd)
+
     def __init__(self, shell: str = "/bin/bash", theme: TerminalTheme | None = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.shell = shell
@@ -99,6 +102,9 @@ class TerminalWidget(QWidget):
         self._reader_thread: Optional[threading.Thread] = None
         self._stop_reader = threading.Event()
         self._last_html = ""  # Used to avoid redundant setHtml calls
+
+        # Basic cwd tracking (updated when we see cd commands)
+        self._current_cwd: str = os.getcwd()
 
         self._setup_ui()
         self._start_shell()
@@ -360,6 +366,27 @@ class TerminalWidget(QWidget):
 
         # Special keys
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # === Auto-capture logic (Phase 1) ===
+            command_text = self._extract_current_input_line()
+
+            if command_text:
+                # Basic cwd tracking for cd commands
+                if command_text.startswith("cd "):
+                    new_cwd = command_text[3:].strip()
+                    try:
+                        import os as _os
+                        if new_cwd.startswith("/"):
+                            self._current_cwd = new_cwd
+                        else:
+                            self._current_cwd = _os.path.abspath(
+                                _os.path.join(self._current_cwd, new_cwd)
+                            )
+                    except Exception:
+                        pass
+
+                # Emit so the app can save it
+                self.command_submitted.emit(command_text, self._current_cwd)
+
             self._process.write(b"\r")
             return
         if key == Qt.Key.Key_Backspace:
@@ -434,6 +461,32 @@ class TerminalWidget(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(800, 600)
 
+    def _extract_current_input_line(self) -> str:
+        """
+        Try to extract what the user just typed on the current line from pyte's screen.
+        This is a best-effort heuristic.
+        """
+        if not self._screen:
+            return ""
+
+        try:
+            row = self._screen.cursor.y
+            line_chars = self._screen.buffer[row]
+
+            # Join all characters on this row
+            text = "".join(char.data for char in line_chars.values())
+
+            # Strip common prompt artifacts (very basic)
+            # Remove leading prompt-like characters ($, #, >, etc.)
+            text = text.lstrip(" $#>~").strip()
+
+            # Remove trailing cursor artifacts if any
+            text = text.rstrip()
+
+            return text
+        except Exception:
+            return ""
+
     # ------------------------------------------------------------------
     # Public API for the Command Library
     # ------------------------------------------------------------------
@@ -456,3 +509,7 @@ class TerminalWidget(QWidget):
         Send a command + Enter to the shell.
         """
         return self.send_text(command.rstrip() + "\r")
+
+    @property
+    def current_cwd(self) -> str:
+        return self._current_cwd

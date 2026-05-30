@@ -157,6 +157,7 @@ class SmartTerminalApp(QMainWindow):
         theme = self.settings_manager.current_theme
         term = TerminalWidget(shell="/bin/bash", theme=theme)
         term.title_changed.connect(self._update_tab_title)
+        term.command_submitted.connect(self._on_command_submitted)
 
         index = self.terminal_tabs.addTab(term, "Terminal")
         self.terminal_tabs.setCurrentIndex(index)
@@ -235,6 +236,28 @@ class SmartTerminalApp(QMainWindow):
             current.run_command(command)
             current.setFocus()
             self.statusBar().showMessage(f"Ran: {command[:50]}", 2000)
+
+    def _on_command_submitted(self, command_text: str, cwd: str) -> None:
+        """Called when a terminal detects that the user submitted a command."""
+        if not command_text or command_text.startswith("#"):
+            return
+
+        # Create and save the command (basic categorization for now)
+        from smart_terminal.library.models import Command
+
+        cmd = Command(
+            command=command_text,
+            cwd=cwd,
+            category="uncategorized",  # Will be improved when LLM is wired
+        )
+
+        try:
+            saved = self.command_store.save_command(cmd)
+            # Refresh the library so the new command appears
+            self.library_panel.refresh()
+            self.statusBar().showMessage(f"Captured: {command_text[:60]}", 1500)
+        except Exception as e:
+            print(f"[Auto-capture] Failed to save command: {e}")
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         # Clean up all PTY sessions
