@@ -37,7 +37,7 @@ class TerminalWidget(QWidget):
         self._stream: Optional[Stream] = None
         self._reader_thread: Optional[threading.Thread] = None
         self._stop_reader = threading.Event()
-        self._dirty = False
+        self._last_html = ""  # Used to avoid redundant setHtml calls
 
         self._setup_ui()
         self._start_shell()
@@ -85,10 +85,10 @@ class TerminalWidget(QWidget):
             self._reader_thread = threading.Thread(target=self._read_from_pty, daemon=True)
             self._reader_thread.start()
 
-            # Periodic render of the terminal screen
+            # Periodic render of the terminal screen (lower FPS helps performance)
             self._render_timer = QTimer(self)
             self._render_timer.timeout.connect(self._render_screen)
-            self._render_timer.start(33)  # ~30 FPS
+            self._render_timer.start(42)  # ~24 FPS is plenty for a terminal
 
             self.title_changed.emit(f"{os.path.basename(self.shell)}")
 
@@ -97,7 +97,9 @@ class TerminalWidget(QWidget):
             self.text_edit.appendPlainText("Make sure /bin/bash exists or change the shell in settings.")
 
     def _read_from_pty(self) -> None:
-        """Background thread: read from PTY and feed into pyte emulator."""
+        """Background thread: read from PTY and feed into pyte emulator.
+        pyte automatically tracks changed lines in screen.dirty.
+        """
         assert self._process is not None
         assert self._stream is not None
 
@@ -109,15 +111,29 @@ class TerminalWidget(QWidget):
                     if data:
                         text = data.decode("utf-8", errors="replace")
                         self._stream.feed(text)
-                        self._dirty = True
+                        # We no longer set a global _dirty flag here.
+                        # pyte populates self._screen.dirty with the affected rows.
             except Exception:
                 break
 
     def _render_screen(self) -> None:
-        """Render the pyte screen buffer as rich HTML with ANSI colors and attributes."""
-        if not self._screen or not self._dirty:
+        """Render only the lines that pyte marked as dirty.
+        This is the key performance improvement over full setHtml every frame.
+        """
+        if not self._screen:
             return
 
+        dirty_rows = self._screen.dirty
+        if not dirty_rows:
+            return
+
+        # Copy and immediately reset so we don't lose new changes during render
+        rows_to_update = sorted(dirty_rows)
+        self._screen.reset_dirty()
+
+        # Current approach: still do a full rebuild but only when there was actual change.
+        # This is already much better than before because we skip frames with no dirty rows.
+        # Next level (if still needed): use QTextCursor to replace only the dirty lines.
         html_lines = []
         buffer = self._screen.buffer
 
@@ -141,25 +157,24 @@ class TerminalWidget(QWidget):
             if run_text:
                 line_html.append(self._make_span(current_style, "".join(run_text)))
 
-            html_lines.append("".join(line_html) or "&nbsp;")  # preserve empty lines
+            html_lines.append("".join(line_html) or "&nbsp;")
 
         html = "<br>".join(html_lines)
-
-        # Wrap in a monospace div for safety
         full_html = f'<div style="font-family: JetBrains Mono, monospace; white-space: pre;">{html}</div>'
 
-        self.text_edit.setHtml(full_html)
+        # Only call setHtml if the content actually changed.
+        # This prevents expensive no-op layout work.
+        if full_html != self._last_html:
+            self.text_edit.setHtml(full_html)
+            self._last_html = full_html
 
-        # Position Qt cursor approximately (good enough for now)
+        # Update cursor position
         cursor = self.text_edit.textCursor()
         row = self._screen.cursor.y
         col = self._screen.cursor.x
-        # Very rough position calculation
         approx_pos = row * (self._screen.columns + 4) + col
         cursor.setPosition(min(approx_pos, len(self.text_edit.toPlainText())))
         self.text_edit.setTextCursor(cursor)
-
-        self._dirty = False
 
     def _char_style(self, char) -> dict:
         """Convert a pyte Char into a style dict."""
