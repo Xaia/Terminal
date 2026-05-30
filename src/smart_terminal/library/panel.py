@@ -6,7 +6,7 @@ Hover over commands to see details (cwd, exit code, notes, etc).
 """
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QMenu, QMessageBox, QPushButton
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QMenu, QMessageBox, QPushButton
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
