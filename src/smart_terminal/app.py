@@ -435,12 +435,19 @@ class SmartTerminalApp(QMainWindow):
 
                 result = self.categorizer.categorize(cmd)
                 if result:
+                    description = result.reasoning
+                    # If the categorization didn't give a good description, generate one separately
+                    if not description or len(description) < 10:
+                        cmd_for_desc = self.store.get_command(self.cmd_id)
+                        if cmd_for_desc:
+                            description = self.categorizer.generate_description(cmd_for_desc)
+
                     self.store.update_category(
                         self.cmd_id,
                         category=result.category,
                         subcategory=result.subcategory,
                         tags=result.tags,
-                        description=result.reasoning,
+                        description=description,
                     )
                     self.finished.emit(self.cmd_id, result.model_dump())
 

@@ -111,21 +111,28 @@ class LibraryPanel(QWidget):
     def _build_tooltip(self, cmd: Command) -> str:
         lines = [f"<b>{cmd.command}</b>"]
 
-        # LLM-generated description is the star of the show
+        # LLM description gets prominent treatment
         if cmd.description:
-            lines.append(f"<i>{cmd.description}</i>")
-            lines.append("")  # spacer
+            lines.append("")
+            lines.append(f"<b>What it does:</b> {cmd.description}")
 
-        if cmd.cwd:
-            lines.append(f"<i>cwd:</i> {cmd.cwd}")
-        if cmd.exit_code is not None:
-            status = "✓" if cmd.exit_code == 0 else f"✗ ({cmd.exit_code})"
-            lines.append(f"<i>status:</i> {status}")
         if cmd.notes:
-            lines.append(f"<i>notes:</i> {cmd.notes}")
+            lines.append(f"<b>Notes:</b> {cmd.notes}")
+
+        meta = []
+        if cmd.cwd:
+            meta.append(f"<b>cwd:</b> {cmd.cwd}")
+        if cmd.exit_code is not None:
+            status = "success" if cmd.exit_code == 0 else f"failed ({cmd.exit_code})"
+            meta.append(f"<b>status:</b> {status}")
         if cmd.tags:
-            lines.append(f"<i>tags:</i> {', '.join(cmd.tags)}")
-        lines.append(f"<i>used:</i> {cmd.times_used}×")
+            meta.append(f"<b>tags:</b> {', '.join(cmd.tags)}")
+        meta.append(f"<b>used:</b> {cmd.times_used}×")
+
+        if meta:
+            lines.append("")
+            lines.extend(meta)
+
         return "<br>".join(lines)
 
     def _on_search_changed(self, text: str) -> None:

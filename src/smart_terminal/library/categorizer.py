@@ -122,20 +122,25 @@ class CommandCategorizer:
             return self._heuristic_fallback(command)
 
     def _build_prompt(self, command: Command) -> str:
-        """Construct a prompt that works reasonably well even with small models."""
-        return f"""You are a helpful Linux command analyzer.
+        """Prompt tuned for small models like Gemma-2-2B. Encourages good subcategories and descriptions."""
+        return f"""You are an expert at understanding Linux shell commands.
 
-Given a shell command, reply with a short JSON object that categorizes it.
+Analyze this command and return a JSON object.
 
 Command: {command.command}
-Directory: {command.cwd}
+Working directory: {command.cwd}
 
-Return ONLY valid JSON in this format (nothing else):
+Rules:
+- "category" must be one of: git, docker, kubernetes, python, system, network, file, database, security, package, other
+- Use "subcategory" when it adds value (examples: git→commit, docker→compose, system→package, package→update). Leave empty if not useful.
+- "description" must be one clear, helpful sentence explaining what the command actually does for a human.
+
+Return ONLY this JSON, nothing else:
 {{
-  "category": "one of: git, docker, kubernetes, python, system, network, file, database, security, other",
-  "subcategory": "short action name (optional)",
-  "tags": ["1-3 short tags"],
-  "description": "One clear sentence describing what the command does."
+  "category": "...",
+  "subcategory": "...",
+  "tags": ["tag1", "tag2"],
+  "description": "One clear sentence..."
 }}
 """
 
@@ -179,38 +184,46 @@ Return ONLY valid JSON in this format (nothing else):
         )
 
     def generate_description(self, command: Command) -> Optional[str]:
-        """Generate a clean, human-friendly description for tooltips."""
+        """Generate a clear, useful description for tooltips and search."""
         if not self.is_available():
             return None
 
-        prompt = f"""In one short sentence, explain what this shell command does for a power user.
+        prompt = f"""Explain in one clear, practical sentence what this command does for a Linux power user.
 
 Command: {command.command}
+Directory: {command.cwd}
 
-Only output the sentence. Be concise and accurate.
+Output ONLY the sentence. No JSON, no quotes, no extra text.
 """
 
         try:
             with self._model_lock:
                 output = self._model(
                     prompt,
-                    max_tokens=60,
-                    temperature=0.25,
+                    max_tokens=70,
+                    temperature=0.2,
                     stop=["\n\n", "\n"],
                 )
             desc = output["choices"][0]["text"].strip().strip('"').strip("'")
-            if len(desc) > 160:
-                desc = desc[:157] + "..."
-            return desc or None
+            if len(desc) > 180:
+                desc = desc[:177] + "..."
+            return desc if desc else None
         except Exception as e:
             print(f"[Categorizer] Description generation failed: {e}")
             return None
 
     def _heuristic_fallback(self, command: Command) -> CategorizationResult:
-        """Simple rule-based categorization when the LLM fails."""
+        """Rule-based categorization. Used when LLM fails or as quick classification."""
         cmd = command.command.lower().strip()
 
-        if any(x in cmd for x in ["git ", "git-", "git add", "git commit", "git push"]):
+        # Package managers (dnf, yum, apt, pacman, etc.)
+        if any(x in cmd for x in ["dnf ", "yum ", "apt ", "apt-get", "pacman", "zypper", "apk "]):
+            sub = None
+            if any(x in cmd for x in ["update", "upgrade", "install", "remove"]):
+                sub = "package"
+            return CategorizationResult(category="package", subcategory=sub, tags=["system", "package"])
+
+        if any(x in cmd for x in ["git ", "git-", "git add", "git commit", "git push", "git pull"]):
             return CategorizationResult(category="git", tags=["vcs"])
         if any(x in cmd for x in ["docker", "podman", "docker-compose"]):
             return CategorizationResult(category="docker", tags=["container"])
@@ -218,11 +231,11 @@ Only output the sentence. Be concise and accurate.
             return CategorizationResult(category="kubernetes", tags=["k8s"])
         if any(x in cmd for x in ["python", "pip ", "uv ", "poetry", "pytest"]):
             return CategorizationResult(category="python", tags=["dev"])
-        if any(x in cmd for x in ["systemctl", "journalctl", "dmesg", "lsblk", "df ", "free -"]):
+        if any(x in cmd for x in ["systemctl", "journalctl", "dmesg", "lsblk", "df ", "free -", "top ", "htop"]):
             return CategorizationResult(category="system", tags=["admin"])
-        if any(x in cmd for x in ["ssh ", "scp ", "rsync", "curl ", "wget ", "nmap"]):
+        if any(x in cmd for x in ["ssh ", "scp ", "rsync", "curl ", "wget ", "nmap", "ping "]):
             return CategorizationResult(category="network", tags=["net"])
-        if any(x in cmd for x in ["ls ", "find ", "grep ", "awk ", "sed ", "cat ", "cp ", "mv ", "rm "]):
+        if any(x in cmd for x in ["ls ", "find ", "grep ", "awk ", "sed ", "cat ", "cp ", "mv ", "rm ", "mkdir"]):
             return CategorizationResult(category="file", tags=["fs"])
 
         return CategorizationResult(category="other")
