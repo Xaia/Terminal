@@ -17,7 +17,7 @@ import threading
 from typing import Optional
 
 from ptyprocess import PtyProcess
-from pyte import Screen, Stream
+from pyte import HistoryScreen, Stream
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize
 from PyQt6.QtGui import QFont, QTextCursor, QKeyEvent
 from dataclasses import dataclass, field
@@ -143,11 +143,16 @@ class TerminalWidget(QWidget):
             }}
         """)
         self.text_edit.setCursorWidth(2)
+
         # Improve selection/copy behavior
         self.text_edit.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse |
             Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
+
+        # Terminal-like scrolling behavior
+        self.text_edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.text_edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         layout.addWidget(self.text_edit)
 
@@ -165,8 +170,8 @@ class TerminalWidget(QWidget):
         try:
             self._process = PtyProcess.spawn([self.shell], dimensions=(24, 80))
 
-            # Initialize pyte terminal emulator
-            self._screen = Screen(80, 24)
+            # Use HistoryScreen for real scrollback (much better than fixed 24 lines)
+            self._screen = HistoryScreen(80, 40, history=2000)
             self._stream = Stream(self._screen)
 
             # Start background reader
@@ -253,10 +258,18 @@ class TerminalWidget(QWidget):
         # Only call setHtml if the content actually changed.
         # This prevents expensive no-op layout work.
         if full_html != self._last_html:
+            # Remember if we were at the bottom before updating
+            scrollbar = self.text_edit.verticalScrollBar()
+            at_bottom = scrollbar.value() >= scrollbar.maximum() - 5
+
             self.text_edit.setHtml(full_html)
             self._last_html = full_html
 
-        # Update cursor position
+            # Auto-scroll to bottom like a real terminal (unless user scrolled up)
+            if at_bottom:
+                scrollbar.setValue(scrollbar.maximum())
+
+        # Update cursor position (approximate)
         cursor = self.text_edit.textCursor()
         row = self._screen.cursor.y
         col = self._screen.cursor.x
@@ -463,8 +476,8 @@ class TerminalWidget(QWidget):
 
     def _extract_current_input_line(self) -> str:
         """
-        Try to extract what the user just typed on the current line from pyte's screen.
-        This is a best-effort heuristic.
+        Extract the actual command the user typed, stripping the shell prompt.
+        This is a heuristic and will be improved over time.
         """
         if not self._screen:
             return ""
@@ -472,18 +485,33 @@ class TerminalWidget(QWidget):
         try:
             row = self._screen.cursor.y
             line_chars = self._screen.buffer[row]
-
-            # Join all characters on this row
             text = "".join(char.data for char in line_chars.values())
 
-            # Strip common prompt artifacts (very basic)
-            # Remove leading prompt-like characters ($, #, >, etc.)
-            text = text.lstrip(" $#>~").strip()
-
-            # Remove trailing cursor artifacts if any
+            # Remove trailing whitespace / cursor junk
             text = text.rstrip()
 
-            return text
+            # Common prompt endings. We take everything after the last one.
+            prompt_markers = ["$ ", "# ", "> ", "% "]
+            for marker in prompt_markers:
+                if marker in text:
+                    idx = text.rfind(marker)
+                    text = text[idx + len(marker):].strip()
+                    break
+            else:
+                # Fallback: try to strip common user@host patterns
+                # e.g. "xaia@Mooncake:~/code/Terminal$ "
+                if "@" in text and ":" in text:
+                    colon_idx = text.rfind(":")
+                    if colon_idx != -1:
+                        after_colon = text[colon_idx + 1:]
+                        # Find first $ or # after the path
+                        for marker in ["$ ", "# "]:
+                            if marker in after_colon:
+                                idx = after_colon.rfind(marker)
+                                text = after_colon[idx + len(marker):].strip()
+                                break
+
+            return text.strip()
         except Exception:
             return ""
 
