@@ -10,7 +10,7 @@ Future tabs can include: Shortcuts, Behavior, Advanced, etc.
 
 from pathlib import Path
 
-from PyQt6.QtCore import pyqtSignal, QThread, pyqtSlot
+from PyQt6.QtCore import pyqtSignal, QThread, QObject
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -30,6 +30,63 @@ from PyQt6.QtWidgets import (
 )
 
 from smart_terminal.settings import SettingsManager, get_theme_names
+
+
+class ModelDownloadWorker(QThread):
+    """Background worker that downloads a model with progress updates."""
+    progress = pyqtSignal(int)
+    finished = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(self, repo_id: str, filename: str, local_dir: str):
+        super().__init__()
+        self.repo_id = repo_id
+        self.filename = filename
+        self.local_dir = local_dir
+        self._cancelled = False
+        self._tqdm_instance = None
+
+    def run(self):
+        try:
+            from huggingface_hub import hf_hub_download
+            from tqdm.auto import tqdm as base_tqdm
+
+            class QtTqdm(base_tqdm):
+                def __init__(self, *args, worker=None, **kwargs):
+                    super().__init__(*args, **kwargs)
+                    self._worker = worker
+
+                def display(self, msg=None, pos=None):
+                    super().display(msg, pos)
+                    if self._worker and self.total and self.n is not None:
+                        pct = min(100, int((self.n / self.total) * 100))
+                        self._worker.progress.emit(pct)
+
+            # Temporarily replace tqdm
+            import tqdm.auto as tqdm_auto
+            original_tqdm = tqdm_auto.tqdm
+            tqdm_auto.tqdm = lambda *a, **kw: QtTqdm(*a, worker=self, **kw)
+
+            try:
+                local_path = hf_hub_download(
+                    repo_id=self.repo_id,
+                    filename=self.filename,
+                    local_dir=self.local_dir,
+                    local_dir_use_symlinks=False,
+                )
+                if not self._cancelled:
+                    self.progress.emit(100)
+                    self.finished.emit(local_path)
+            finally:
+                tqdm_auto.tqdm = original_tqdm
+
+        except Exception as e:
+            if not self._cancelled:
+                self.error.emit(str(e))
+
+    def cancel(self):
+        self._cancelled = True
+        self.quit()
 
 
 class SettingsDialog(QDialog):
@@ -151,42 +208,44 @@ class SettingsDialog(QDialog):
             self.model_path_edit.setToolTip(path)
 
     def _download_model(self, repo_id: str, filename: str):
-        """Generic model downloader using huggingface_hub."""
+        """Generic model downloader using huggingface_hub with proper progress."""
         try:
             from huggingface_hub import hf_hub_download
+            from tqdm.auto import tqdm as base_tqdm
         except ImportError:
             QMessageBox.warning(
                 self,
                 "Missing Dependency",
-                "huggingface_hub is required for downloading.\n\n"
-                "Install it with:\n"
-                "uv pip install huggingface_hub"
+                "huggingface_hub and tqdm are required for downloading.\n\n"
+                "Install with:\n"
+                "uv pip install huggingface_hub tqdm"
             )
             return
 
         target_dir = self.settings_manager.config_dir / "models"
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        progress = QProgressDialog(f"Downloading {filename}...", "Cancel", 0, 0, self)
+        # Create progress dialog with determinate range
+        progress = QProgressDialog(f"Downloading {filename}...", "Cancel", 0, 100, self)
         progress.setWindowTitle("Downloading LLM Model")
         progress.setMinimumDuration(0)
-        progress.show()
+        progress.setValue(0)
+        progress.setAutoClose(True)
 
-        def download_thread():
-            try:
-                local_path = hf_hub_download(
-                    repo_id=repo_id,
-                    filename=filename,
-                    local_dir=str(target_dir),
-                    resume_download=True,
-                )
-                self._download_finished(local_path, progress)
-            except Exception as e:
-                self._download_failed(str(e), progress)
+        # Worker for actual download
+        worker = ModelDownloadWorker(repo_id, filename, str(target_dir))
 
-        import threading
-        t = threading.Thread(target=download_thread, daemon=True)
-        t.start()
+        # Connect progress
+        worker.progress.connect(progress.setValue)
+        worker.finished.connect(lambda path: self._download_finished(path, progress))
+        worker.error.connect(lambda msg: self._download_failed(msg, progress))
+
+        progress.canceled.connect(worker.cancel)
+
+        worker.start()
+
+        # Keep reference
+        self._active_download = worker
 
     def _download_finished(self, local_path: str, progress: QProgressDialog):
         progress.close()
