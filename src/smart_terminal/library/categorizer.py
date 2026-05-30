@@ -212,6 +212,69 @@ Output ONLY the sentence. No JSON, no quotes, no extra text.
             print(f"[Categorizer] Description generation failed: {e}")
             return None
 
+    def semantic_search(self, query: str, commands: list[Command], max_results: int = 8) -> list[dict]:
+        """
+        Given a natural language query (e.g. 'nvidia drivers'), rank the most relevant
+        saved commands using the LLM. Returns list of dicts with command info + explanation.
+        """
+        if not self.is_available() or not commands:
+            return []
+
+        # Limit context for small model
+        limited = commands[:40]
+
+        command_list = "\n".join(
+            f"- [{c.id}] {c.command} | {c.description or 'no description'}"
+            for c in limited
+        )
+
+        prompt = f"""User is looking for commands related to: "{query}"
+
+Here are saved commands with their descriptions:
+{command_list}
+
+Return the top {max_results} most relevant ones as JSON array:
+[
+  {{"id": 123, "why": "short reason", "suggested_order": 1}},
+  ...
+]
+Only output the JSON array.
+"""
+
+        try:
+            with self._model_lock:
+                output = self._model(
+                    prompt,
+                    max_tokens=300,
+                    temperature=0.2,
+                )
+            text = output["choices"][0]["text"].strip()
+
+            # Extract JSON array
+            start = text.find("[")
+            end = text.rfind("]")
+            if start != -1 and end != -1:
+                text = text[start:end+1]
+
+            results = json.loads(text)
+
+            # Enrich with actual command data
+            id_to_cmd = {c.id: c for c in limited if c.id}
+            enriched = []
+            for r in results:
+                cmd_id = r.get("id")
+                if cmd_id in id_to_cmd:
+                    c = id_to_cmd[cmd_id]
+                    enriched.append({
+                        "command": c,
+                        "why": r.get("why", ""),
+                        "suggested_order": r.get("suggested_order", 99)
+                    })
+            return sorted(enriched, key=lambda x: x["suggested_order"])
+        except Exception as e:
+            print(f"[Categorizer] Semantic search failed: {e}")
+            return []
+
     def _heuristic_fallback(self, command: Command) -> CategorizationResult:
         """Rule-based categorization. Used when LLM fails or as quick classification."""
         cmd = command.command.lower().strip()

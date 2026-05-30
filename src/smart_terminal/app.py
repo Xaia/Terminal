@@ -89,7 +89,7 @@ class SmartTerminalApp(QMainWindow):
         main_layout.addWidget(self.splitter)
 
         # === Left: Command Library (smart grouping) ===
-        self.library_panel = LibraryPanel(self.command_store)
+        self.library_panel = LibraryPanel(self.command_store, categorizer=self.categorizer)
         self.library_panel.setMinimumWidth(280)
         self.library_panel.setMaximumWidth(420)
         self.library_panel.command_insert_requested.connect(self._insert_into_active_terminal)

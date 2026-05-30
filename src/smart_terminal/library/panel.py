@@ -12,6 +12,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 
 from smart_terminal.library.store import CommandStore
 from smart_terminal.library.models import Command, CommandGroup
+from smart_terminal.library.categorizer import CommandCategorizer
 
 
 class LibraryPanel(QWidget):
@@ -22,9 +23,10 @@ class LibraryPanel(QWidget):
     command_run_requested = pyqtSignal(str)
     re_categorize_requested = pyqtSignal(int)  # command_id
 
-    def __init__(self, store: CommandStore, parent: QWidget | None = None) -> None:
+    def __init__(self, store: CommandStore, categorizer: CommandCategorizer | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.store = store
+        self.categorizer = categorizer
         self._all_commands: list[Command] = []
         self._setup_ui()
         self.refresh()
@@ -136,8 +138,16 @@ class LibraryPanel(QWidget):
         return "<br>".join(lines)
 
     def _on_search_changed(self, text: str) -> None:
-        text = text.lower().strip()
-        self._filter_tree(self.tree.invisibleRootItem(), text)
+        text = text.strip()
+        if not text:
+            self._filter_tree(self.tree.invisibleRootItem(), "")
+            return
+
+        # Natural language search using LLM if available and query looks like human intent
+        if self.categorizer and self.categorizer.is_available() and self._looks_like_natural_language(text):
+            self._do_semantic_search(text)
+        else:
+            self._filter_tree(self.tree.invisibleRootItem(), text.lower())
 
     def _filter_tree(self, item: QTreeWidgetItem, text: str) -> bool:
         """Recursively hide items that don't match the search."""
@@ -163,6 +173,45 @@ class LibraryPanel(QWidget):
             item.setHidden(not visible)
 
         return visible
+
+    def _looks_like_natural_language(self, text: str) -> bool:
+        """Heuristic: if it doesn't look like a shell command, treat as natural language."""
+        text = text.lower()
+        shell_chars = ["|", ">", "<", "&", ";", "`", "$", "(", ")", "{", "}", "&&", "||"]
+        if any(c in text for c in shell_chars):
+            return False
+        # Short and command-like words → probably a command
+        words = text.split()
+        if len(words) <= 2 and any(w in ["ls", "cd", "git", "docker", "cat", "rm", "cp"] for w in words):
+            return False
+        return len(text) > 4 or " " in text
+
+    def _do_semantic_search(self, query: str) -> None:
+        """Use LLM to find relevant commands for a natural language query."""
+        # Get a good set of candidates (recent + frequent)
+        candidates = self.store.get_recent(80)
+        # Add some more if needed (could be improved with better retrieval)
+        results = self.categorizer.semantic_search(query, candidates, max_results=10)
+
+        self.tree.clear()
+        if not results:
+            item = QTreeWidgetItem([f"No good matches for: {query}"])
+            self.tree.addTopLevelItem(item)
+            return
+
+        root = QTreeWidgetItem([f"🔍 Results for: {query}"])
+        self.tree.addTopLevelItem(root)
+        root.setExpanded(True)
+
+        for item in results:
+            cmd: Command = item["command"]
+            why = item.get("why", "")
+            label = f"{cmd.command[:65]}{'…' if len(cmd.command) > 65 else ''}"
+            tree_item = QTreeWidgetItem([label])
+            tree_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
+            tooltip = f"<b>Why relevant:</b> {why}<br><br>" + self._build_tooltip(cmd)
+            tree_item.setToolTip(0, tooltip)
+            root.addChild(tree_item)
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         data = item.data(0, Qt.ItemDataRole.UserRole)
