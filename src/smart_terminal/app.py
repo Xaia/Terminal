@@ -95,6 +95,7 @@ class SmartTerminalApp(QMainWindow):
         self.library_panel.command_insert_requested.connect(self._insert_into_active_terminal)
         self.library_panel.command_run_requested.connect(self._run_in_active_terminal)
         self.library_panel.re_categorize_requested.connect(self._re_categorize_single)
+        self.library_panel.re_categorize_all_requested.connect(self._auto_re_categorize_uncategorized)
         self.splitter.addWidget(self.library_panel)
 
         # === Right: Terminal area ===

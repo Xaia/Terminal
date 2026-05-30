@@ -6,7 +6,7 @@ Hover over commands to see details (cwd, exit code, notes, etc).
 """
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QMenu, QMessageBox
+    QWidget, QVBoxLayout, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QMenu, QMessageBox, QPushButton
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
@@ -21,7 +21,8 @@ class LibraryPanel(QWidget):
     # Signals for the main app
     command_insert_requested = pyqtSignal(str)
     command_run_requested = pyqtSignal(str)
-    re_categorize_requested = pyqtSignal(int)  # command_id
+    re_categorize_requested = pyqtSignal(int)      # single command_id
+    re_categorize_all_requested = pyqtSignal()     # re-categorize uncategorized
 
     def __init__(self, store: CommandStore, categorizer: CommandCategorizer | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -38,10 +39,20 @@ class LibraryPanel(QWidget):
 
         title = QLabel("📚 Command Library")
         title.setStyleSheet("font-weight: bold; font-size: 13px; color: #569cd6;")
-        layout.addWidget(title)
+
+        header_layout = QHBoxLayout()
+        header_layout.addWidget(title)
+
+        self.refresh_btn = QPushButton("⟳")
+        self.refresh_btn.setFixedWidth(28)
+        self.refresh_btn.setToolTip("Re-categorize uncategorized commands using LLM")
+        self.refresh_btn.clicked.connect(self._on_refresh_clicked)
+        header_layout.addWidget(self.refresh_btn)
+
+        layout.addLayout(header_layout)
 
         self.search_box = QLineEdit()
-        self.search_box.setPlaceholderText("Search commands...")
+        self.search_box.setPlaceholderText("Search commands... (or type naturally, e.g. 'nvidia drivers')")
         self.search_box.textChanged.connect(self._on_search_changed)
         layout.addWidget(self.search_box)
 
@@ -187,19 +198,44 @@ class LibraryPanel(QWidget):
         return len(text) > 4 or " " in text
 
     def _do_semantic_search(self, query: str) -> None:
-        """Use LLM to find relevant commands for a natural language query."""
-        # Get a good set of candidates (recent + frequent)
-        candidates = self.store.get_recent(80)
-        # Add some more if needed (could be improved with better retrieval)
-        results = self.categorizer.semantic_search(query, candidates, max_results=10)
+        """Use LLM to find relevant commands for a natural language query (runs in background)."""
+        self.tree.clear()
+        loading = QTreeWidgetItem([f"🔍 Thinking about: {query} ..."])
+        self.tree.addTopLevelItem(loading)
 
+        from PyQt6.QtCore import QThread, pyqtSignal
+
+        class SemanticSearchWorker(QThread):
+            results_ready = pyqtSignal(list)
+
+            def __init__(self, categorizer, store, query):
+                super().__init__()
+                self.categorizer = categorizer
+                self.store = store
+                self.query = query
+
+            def run(self):
+                candidates = self.store.get_recent(80)
+                results = self.categorizer.semantic_search(self.query, candidates, max_results=10)
+                self.results_ready.emit(results)
+
+        worker = SemanticSearchWorker(self.categorizer, self.store, query)
+        worker.results_ready.connect(self._on_semantic_results)
+        worker.start()
+
+        if not hasattr(self, "_search_workers"):
+            self._search_workers = []
+        self._search_workers.append(worker)
+        self._search_workers = [w for w in self._search_workers if w.isRunning()]
+
+    def _on_semantic_results(self, results: list):
         self.tree.clear()
         if not results:
-            item = QTreeWidgetItem([f"No good matches for: {query}"])
+            item = QTreeWidgetItem(["No good matches found"])
             self.tree.addTopLevelItem(item)
             return
 
-        root = QTreeWidgetItem([f"🔍 Results for: {query}"])
+        root = QTreeWidgetItem([f"🔍 Smart results for your query"])
         self.tree.addTopLevelItem(root)
         root.setExpanded(True)
 
@@ -209,7 +245,7 @@ class LibraryPanel(QWidget):
             label = f"{cmd.command[:65]}{'…' if len(cmd.command) > 65 else ''}"
             tree_item = QTreeWidgetItem([label])
             tree_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
-            tooltip = f"<b>Why relevant:</b> {why}<br><br>" + self._build_tooltip(cmd)
+            tooltip = f"<b>Why this matches:</b> {why}<br><br>" + self._build_tooltip(cmd)
             tree_item.setToolTip(0, tooltip)
             root.addChild(tree_item)
 
@@ -282,3 +318,11 @@ class LibraryPanel(QWidget):
     def add_command(self, command: str, category: str) -> None:
         """External hook when a command is captured."""
         self.refresh()
+
+    def _on_refresh_clicked(self):
+        """Ask the main app to re-categorize uncategorized commands."""
+        # We emit a signal so the main app can handle it with the categorizer
+        self.re_categorize_all_requested.emit()
+
+    # New signal for bulk re-categorization
+    re_categorize_all_requested = pyqtSignal()

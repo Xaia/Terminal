@@ -214,43 +214,59 @@ Output ONLY the sentence. No JSON, no quotes, no extra text.
 
     def semantic_search(self, query: str, commands: list[Command], max_results: int = 8) -> list[dict]:
         """
-        Given a natural language query (e.g. 'nvidia drivers'), rank the most relevant
-        saved commands using the LLM. Returns list of dicts with command info + explanation.
+        Natural language search over saved commands.
+        Strategy (good for small models):
+        1. Fast keyword pre-filter on command + description + tags.
+        2. Send only the best ~15 candidates to the LLM for intelligent ranking + explanations.
         """
         if not self.is_available() or not commands:
             return []
 
-        # Limit context for small model
-        limited = commands[:40]
+        query_lower = query.lower()
 
+        # Step 1: Keyword pre-filter (very fast)
+        scored = []
+        for c in commands:
+            haystack = f"{c.command} {c.description or ''} {' '.join(c.tags)}".lower()
+            score = sum(1 for word in query_lower.split() if word in haystack)
+            if score > 0:
+                scored.append((score, c))
+
+        if not scored:
+            # Fallback: just take most used recent commands
+            scored = [(0, c) for c in commands]
+
+        # Sort by keyword score, then by usage
+        scored.sort(key=lambda x: (-x[0], -x[1].times_used))
+        top_candidates = [c for _, c in scored[:15]]
+
+        # Step 2: Ask the LLM to rerank only the best candidates
         command_list = "\n".join(
-            f"- [{c.id}] {c.command} | {c.description or 'no description'}"
-            for c in limited
+            f"- id:{c.id} | {c.command} | desc: {c.description or 'no desc'}"
+            for c in top_candidates
         )
 
-        prompt = f"""User is looking for commands related to: "{query}"
+        prompt = f"""User wants commands for: "{query}"
 
-Here are saved commands with their descriptions:
+Here are the most relevant candidates:
 {command_list}
 
-Return the top {max_results} most relevant ones as JSON array:
+Return ONLY a JSON array with the best matches (max {max_results}):
 [
-  {{"id": 123, "why": "short reason", "suggested_order": 1}},
+  {{"id": 42, "why": "short explanation why this helps", "order": 1}},
   ...
 ]
-Only output the JSON array.
 """
 
         try:
             with self._model_lock:
                 output = self._model(
                     prompt,
-                    max_tokens=300,
-                    temperature=0.2,
+                    max_tokens=280,
+                    temperature=0.15,
                 )
             text = output["choices"][0]["text"].strip()
 
-            # Extract JSON array
             start = text.find("[")
             end = text.rfind("]")
             if start != -1 and end != -1:
@@ -258,22 +274,22 @@ Only output the JSON array.
 
             results = json.loads(text)
 
-            # Enrich with actual command data
-            id_to_cmd = {c.id: c for c in limited if c.id}
+            id_to_cmd = {c.id: c for c in top_candidates}
             enriched = []
             for r in results:
-                cmd_id = r.get("id")
-                if cmd_id in id_to_cmd:
-                    c = id_to_cmd[cmd_id]
+                cid = r.get("id")
+                if cid in id_to_cmd:
                     enriched.append({
-                        "command": c,
+                        "command": id_to_cmd[cid],
                         "why": r.get("why", ""),
-                        "suggested_order": r.get("suggested_order", 99)
+                        "suggested_order": r.get("order", 99)
                     })
-            return sorted(enriched, key=lambda x: x["suggested_order"])
+            return sorted(enriched, key=lambda x: x.get("suggested_order", 99))
         except Exception as e:
             print(f"[Categorizer] Semantic search failed: {e}")
-            return []
+            # Fallback to keyword results
+            return [{"command": c, "why": "Keyword match", "suggested_order": i}
+                    for i, (_, c) in enumerate(scored[:max_results])]
 
     def _heuristic_fallback(self, command: Command) -> CategorizationResult:
         """Rule-based categorization. Used when LLM fails or as quick classification."""
