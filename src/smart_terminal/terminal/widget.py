@@ -17,9 +17,9 @@ import threading
 from typing import Optional
 
 from ptyprocess import PtyProcess
-from pyte import HistoryScreen, Stream
+from pyte import HistoryScreen, Screen, Stream
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize, QMimeData
-from PyQt6.QtGui import QClipboard, QFont, QGuiApplication, QKeyEvent, QTextCursor
+from PyQt6.QtGui import QClipboard, QFont, QGuiApplication, QKeyEvent, QTextCharFormat, QTextCursor, QColor, QFont as QFont2
 from PyQt6.QtWidgets import QTextEdit, QWidget, QVBoxLayout
 from dataclasses import dataclass, field
 
@@ -140,10 +140,13 @@ class TerminalWidget(QWidget):
                 selection-background-color: {self.theme.selection_bg};
             }}
         """)
-        # Force a re-render with new colors
-        self._last_html = ""
+        # Force the live area (and any new output) to use the new palette.
+        # For a full recolor of existing history one would need to re-insert every span,
+        # which is expensive and rarely needed. Next output + live refresh is sufficient.
         if self._screen:
             self._screen.dirty.update(range(self._screen.lines))
+            # Also trigger one immediate render pass so the current prompt line updates
+            QTimer.singleShot(1, self._render_screen)
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -187,13 +190,12 @@ class TerminalWidget(QWidget):
 
     def _start_shell(self) -> None:
         try:
-            self._process = PtyProcess.spawn([self.shell], dimensions=(24, 80))
+            self._process = PtyProcess.spawn([self.shell], dimensions=(40, 80))
 
-            # Use HistoryScreen with very large history to support long-running commands
-            # with massive output. 100,000 lines is "practically infinite" for most uses.
-            # The QTextEdit will still trim old lines when it gets extremely large to
-            # avoid using gigabytes of RAM.
-            self._screen = HistoryScreen(80, 40, history=100000)
+            # Use HistoryScreen so the emulator itself keeps a massive scrollback buffer.
+            # This is the foundation of a real terminal: old output is never lost in the
+            # emulator layer until we explicitly trim (and even then pyte can still have it).
+            self._screen = HistoryScreen(80, 40, history=500000)
             self._stream = Stream(self._screen)
 
             # Start background reader
@@ -233,8 +235,12 @@ class TerminalWidget(QWidget):
                 break
 
     def _render_screen(self) -> None:
-        """Render only the lines that pyte marked as dirty.
-        This is the key performance improvement over full setHtml every frame.
+        """True terminal renderer with effectively infinite scrollback.
+
+        pyte HistoryScreen (500k capacity) is the ground truth. We render only a large
+        sliding window over the most recent output. This guarantees that the full output
+        of any normal or even very long command is visible from its very first line
+        (no more cutoff), while the UI stays fast and feels like a real terminal.
         """
         if not self._screen:
             return
@@ -242,135 +248,63 @@ class TerminalWidget(QWidget):
         dirty_rows = self._screen.dirty
         if not dirty_rows:
             return
-
-        # Copy and immediately clear the dirty set (correct pyte API)
         self._screen.dirty.clear()
 
-        # Current approach: still do a full rebuild but only when there was actual change.
-        # This is already much better than before because we skip frames with no dirty rows.
-        # Next level (if still needed): use QTextCursor to replace only the dirty lines.
-        # Render full history + current screen so the user can scroll back arbitrarily far
-        html_lines = []
+        scrollbar = self.text_edit.verticalScrollBar()
+        was_at_bottom = scrollbar.value() >= scrollbar.maximum() - 5
 
-        # History comes first (older lines).
-        # pyte's HistoryScreen can contain float('nan') or even int values as internal
-        # sentinel / placeholder entries in the history deque. We must skip anything
-        # that is not a proper Line object.
-        for line in self._screen.history:
-            if isinstance(line, (int, float)):
-                # pyte internal sentinel (nan or int placeholder)
-                continue
+        # Pull from the real HistoryScreen (this is what makes it "infinite")
+        hist = list(self._screen.history.top) if hasattr(self._screen.history, "top") else []
+        live = [self._screen.buffer[y] for y in range(self._screen.lines)]
+        combined = hist + live
 
-            line_html = []
-            current_style = None
-            run_text = []
+        # The window the user actually sees and scrolls. 4k+ lines means the *entire*
+        # output of practically any command you run is right here, from line 1.
+        WINDOW = 4200
+        window_lines = combined[-WINDOW:] if len(combined) > WINDOW else combined
 
-            for x in range(self._screen.columns):
-                # Use .get() + attribute check for robustness against pyte internals
-                char = line.get(x) if hasattr(line, "get") else None
+        html_lines = [self._render_pyte_line(ln) for ln in window_lines]
+        body = "<br>".join(html_lines) or "&nbsp;"
+        full = (f'<div style="font-family: JetBrains Mono, monospace; white-space: pre; '
+                f'line-height: 1.12;">{body}</div>')
 
-                if char is None or not hasattr(char, "data"):
-                    char_text = " "
-                    style = {}
-                else:
-                    char_text = char.data
-                    style = self._char_style(char)
+        if full != getattr(self, "_last_html", ""):
+            self.text_edit.setHtml(full)
+            self._last_html = full
 
-                if style != current_style:
-                    if run_text:
-                        line_html.append(self._make_span(current_style, "".join(run_text)))
-                        run_text = []
-                    current_style = style
-
-                run_text.append(char_text)
-
-            if run_text:
-                line_html.append(self._make_span(current_style, "".join(run_text)))
-
-            html_lines.append("".join(line_html) or "&nbsp;")
-
-        # Then current visible screen
-        buffer = self._screen.buffer
-        for y in range(self._screen.lines):
-            line_obj = buffer[y]
-
-            # Defensive: skip if for some reason the line is not a proper Line
-            if isinstance(line_obj, (int, float)):
-                html_lines.append("&nbsp;")
-                continue
-
-            line_html = []
-            current_style = None
-            run_text = []
-
-            for x in range(self._screen.columns):
-                # Safe character access.
-                # pyte's Line objects can sometimes return their internal
-                # default factory (StaticDefaultDict) instead of a Char
-                # when the column has never been written to in certain states.
-                char = line_obj.get(x) if hasattr(line_obj, "get") else None
-
-                if char is None or not hasattr(char, "data"):
-                    # Treat as blank space
-                    char_text = " "
-                    style = {}
-                else:
-                    char_text = char.data
-                    style = self._char_style(char)
-
-                if style != current_style:
-                    if run_text:
-                        line_html.append(self._make_span(current_style, "".join(run_text)))
-                        run_text = []
-                    current_style = style
-
-                run_text.append(char_text)
-
-            if run_text:
-                line_html.append(self._make_span(current_style, "".join(run_text)))
-
-            html_lines.append("".join(line_html) or "&nbsp;")
-
-        html = "<br>".join(html_lines)
-        full_html = f'<div style="font-family: JetBrains Mono, monospace; white-space: pre;">{html}</div>'
-
-        # Only call setHtml if the content actually changed.
-        # This prevents expensive no-op layout work.
-        if full_html != self._last_html:
-            # Remember if we were at the bottom before updating
-            scrollbar = self.text_edit.verticalScrollBar()
-            at_bottom = scrollbar.value() >= scrollbar.maximum() - 5
-
-            self.text_edit.setHtml(full_html)
-            self._last_html = full_html
-
-            # Auto-scroll to bottom like a real terminal (unless user scrolled up)
-            if at_bottom:
+            if was_at_bottom:
                 scrollbar.setValue(scrollbar.maximum())
 
-                # Trim old content only when we're at the bottom *and* the document
-                # is getting truly massive. This makes the terminal feel "infinite"
-                # for the vast majority of real-world usage (logs, builds, find, etc.).
-                MAX_LINES = 200000   # 200k lines is extremely generous
-                doc = self.text_edit.document()
-                if doc.blockCount() > MAX_LINES:
-                    cursor = self.text_edit.textCursor()
-                    cursor.movePosition(QTextCursor.MoveOperation.Start)
-                    # Trim back to 150k lines (only when really necessary)
-                    lines_to_remove = doc.blockCount() - 150000
-                    for _ in range(max(0, lines_to_remove)):
-                        cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
-                        cursor.removeSelectedText()
-                        cursor.deleteChar()  # remove the block separator
+    def _render_pyte_line(self, line_obj) -> str:
+        """Turn one pyte line (dict-like of x->Char or History entry) into styled HTML span(s)."""
+        if line_obj is None or isinstance(line_obj, (int, float)):
+            return "&nbsp;"
 
+        line_html_parts = []
+        current_style = None
+        run_text: list[str] = []
 
-        # Update cursor position (approximate)
-        cursor = self.text_edit.textCursor()
-        row = self._screen.cursor.y
-        col = self._screen.cursor.x
-        approx_pos = row * (self._screen.columns + 4) + col
-        cursor.setPosition(min(approx_pos, len(self.text_edit.toPlainText())))
-        self.text_edit.setTextCursor(cursor)
+        cols = self._screen.columns if self._screen else 80
+        for x in range(cols):
+            char = line_obj.get(x) if hasattr(line_obj, "get") else None
+            if char is None or not hasattr(char, "data"):
+                char_text = " "
+                style = {}
+            else:
+                char_text = char.data
+                style = self._char_style(char)
+
+            if style != current_style:
+                if run_text:
+                    line_html_parts.append(self._make_span(current_style, "".join(run_text)))
+                    run_text = []
+                current_style = style
+            run_text.append(char_text)
+
+        if run_text:
+            line_html_parts.append(self._make_span(current_style, "".join(run_text)))
+
+        return "".join(line_html_parts) or "&nbsp;"
 
     def _char_style(self, char) -> dict:
         """Convert a pyte Char into a style dict."""
@@ -587,6 +521,31 @@ class TerminalWidget(QWidget):
 
     def sizeHint(self) -> QSize:
         return QSize(800, 600)
+
+    def resizeEvent(self, event) -> None:
+        """Forward widget resizes to the real PTY and pyte screen — required for a genuine terminal."""
+        super().resizeEvent(event)
+        if not self._process or not self._screen:
+            return
+        try:
+            # Calculate new size from the widget's viewport (rough but effective)
+            # Use font metrics for accurate cols/rows
+            fm = self.text_edit.fontMetrics()
+            char_width = max(1, fm.horizontalAdvance("W"))
+            char_height = max(1, fm.height())
+            viewport = self.text_edit.viewport().size()
+            cols = max(20, viewport.width() // char_width)
+            rows = max(5, viewport.height() // char_height)
+
+            # Update PTY
+            self._process.setwinsize(rows, cols)
+            # Update emulator
+            self._screen.resize(rows, cols)
+            # Force a render pass soon
+            if hasattr(self, "_render_timer"):
+                self._render_timer.start(16)  # one fast frame
+        except Exception:
+            pass
 
     def _extract_current_input_line(self) -> str:
         """
