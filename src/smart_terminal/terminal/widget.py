@@ -127,9 +127,8 @@ class TerminalWidget(QWidget):
         if not dirty_rows:
             return
 
-        # Copy and immediately reset so we don't lose new changes during render
-        rows_to_update = sorted(dirty_rows)
-        self._screen.reset_dirty()
+        # Copy and immediately clear the dirty set (correct pyte API)
+        self._screen.dirty.clear()
 
         # Current approach: still do a full rebuild but only when there was actual change.
         # This is already much better than before because we skip frames with no dirty rows.
