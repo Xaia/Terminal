@@ -62,6 +62,16 @@ class TerminalWidget(QWidget):
 
         layout.addWidget(self.text_edit)
 
+        # We use an event filter because QPlainTextEdit (even read-only) consumes key events.
+        # All input must be intercepted and sent to the PTY instead.
+        self.text_edit.installEventFilter(self)
+
+    def eventFilter(self, obj, event):  # type: ignore[override]
+        if obj is self.text_edit and event.type() == QKeyEvent.Type.KeyPress:
+            self._handle_key_event(event)
+            return True  # Consume so the read-only editor doesn't try to handle it
+        return super().eventFilter(obj, event)
+
     def _start_shell(self) -> None:
         try:
             self._process = PtyProcess.spawn([self.shell], dimensions=(24, 80))
@@ -131,64 +141,73 @@ class TerminalWidget(QWidget):
 
         self._dirty = False
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        """Handle all keyboard input and forward it to the real shell."""
+    def _handle_key_event(self, event: QKeyEvent) -> None:
+        """Central place that sends keyboard input to the real PTY."""
         if not self._process:
-            super().keyPressEvent(event)
             return
 
         key = event.key()
         text = event.text()
+        modifiers = event.modifiers()
 
-        # Handle special keys first
+        # Special keys
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._process.write(b"\r")
             return
-        elif key == Qt.Key.Key_Backspace:
+        if key == Qt.Key.Key_Backspace:
             self._process.write(b"\x7f")
             return
-        elif key == Qt.Key.Key_Tab:
+        if key == Qt.Key.Key_Tab:
             self._process.write(b"\t")
             return
-        elif key == Qt.Key.Key_Up:
+        if key == Qt.Key.Key_Up:
             self._process.write(b"\x1b[A")
             return
-        elif key == Qt.Key.Key_Down:
+        if key == Qt.Key.Key_Down:
             self._process.write(b"\x1b[B")
             return
-        elif key == Qt.Key.Key_Left:
+        if key == Qt.Key.Key_Left:
             self._process.write(b"\x1b[D")
             return
-        elif key == Qt.Key.Key_Right:
+        if key == Qt.Key.Key_Right:
             self._process.write(b"\x1b[C")
             return
-        elif key == Qt.Key.Key_Delete:
+        if key == Qt.Key.Key_Delete:
             self._process.write(b"\x1b[3~")
             return
-        elif key == Qt.Key.Key_Home:
+        if key == Qt.Key.Key_Home:
             self._process.write(b"\x1b[H")
             return
-        elif key == Qt.Key.Key_End:
+        if key == Qt.Key.Key_End:
             self._process.write(b"\x1b[F")
             return
-        elif key == Qt.Key.Key_Escape:
+        if key == Qt.Key.Key_Escape:
             self._process.write(b"\x1b")
             return
 
-        # Handle Ctrl + letter combinations
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        # Space bar — this was the missing piece
+        if key == Qt.Key.Key_Space:
+            self._process.write(b" ")
+            return
+
+        # Ctrl + letter (Ctrl+C, Ctrl+D, Ctrl+L, etc.)
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
             if Qt.Key.Key_A <= key <= Qt.Key.Key_Z:
-                ctrl_char = bytes([ord('a') + (key - Qt.Key.Key_A)])
+                ctrl_char = bytes([ord("a") + (key - Qt.Key.Key_A)])
                 self._process.write(ctrl_char)
                 return
+            if key == Qt.Key.Key_Space:  # Ctrl+Space (rare but possible)
+                self._process.write(b"\x00")
+                return
 
-        # Normal printable text
+        # Normal printable characters (letters, numbers, symbols, and space via text())
         if text:
             self._process.write(text.encode("utf-8"))
             return
 
-        # Fallback
-        super().keyPressEvent(event)
+        # Fallback for anything else
+        # (most keys should be caught above)
+        pass
 
     def cleanup(self) -> None:
         """Terminate the PTY process cleanly."""
