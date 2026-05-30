@@ -231,13 +231,19 @@ class LibraryPanel(QWidget):
             def run(self):
                 candidates = self.store.get_recent(60)
 
-                # 1. Library results (existing commands)
-                library_results = self.categorizer.semantic_search(self.query, candidates, max_results=8)
-
-                # 2. Ask LLM to suggest entirely new commands (not in library)
+                library_results = []
                 ai_suggestions = []
-                if self.categorizer.is_available():
-                    ai_suggestions = self.categorizer.suggest_new_commands(self.query, max_results=6)
+
+                try:
+                    library_results = self.categorizer.semantic_search(self.query, candidates, max_results=8)
+                except Exception as e:
+                    print(f"[Library] Semantic search failed: {e}")
+
+                try:
+                    if self.categorizer.is_available():
+                        ai_suggestions = self.categorizer.suggest_new_commands(self.query, max_results=6)
+                except Exception as e:
+                    print(f"[Library] AI suggestions failed: {e}")
 
                 self.results_ready.emit({
                     "library": library_results,

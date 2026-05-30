@@ -66,7 +66,7 @@ class CommandCategorizer:
             print(f"[Categorizer] Loading LLM model: {path}")
             self._model = Llama(
                 model_path=path,
-                n_ctx=4096,           # Increased — Gemma-2-2B was trained on 8192
+                n_ctx=8192,           # Match the model's training context to avoid truncation
                 n_threads=4,
                 verbose=False,
             )
@@ -215,16 +215,15 @@ Output ONLY the sentence. No JSON, no quotes, no extra text.
     def semantic_search(self, query: str, commands: list[Command], max_results: int = 8) -> list[dict]:
         """
         Natural language search over saved commands.
-        Strategy (good for small models):
-        1. Fast keyword pre-filter on command + description + tags.
-        2. Send only the best ~15 candidates to the LLM for intelligent ranking + explanations.
+        Uses keyword pre-filter + LLM reranking.
+        Very tolerant parsing because small models are bad at perfect JSON.
         """
         if not self.is_available() or not commands:
             return []
 
         query_lower = query.lower()
 
-        # Step 1: Keyword pre-filter (very fast)
+        # Fast keyword pre-filter
         scored = []
         for c in commands:
             haystack = f"{c.command} {c.description or ''} {' '.join(c.tags)}".lower()
@@ -233,87 +232,104 @@ Output ONLY the sentence. No JSON, no quotes, no extra text.
                 scored.append((score, c))
 
         if not scored:
-            # Fallback: just take most used recent commands
             scored = [(0, c) for c in commands]
 
-        # Sort by keyword score, then by usage
         scored.sort(key=lambda x: (-x[0], -x[1].times_used))
         top_candidates = [c for _, c in scored[:15]]
 
-        # Step 2: Ask the LLM to rerank only the best candidates
+        if not top_candidates:
+            return []
+
+        # Build a simpler, more forgiving prompt
         command_list = "\n".join(
-            f"- id:{c.id} | {c.command} | desc: {c.description or 'no desc'}"
+            f"- ID:{c.id} CMD:{c.command} DESC:{c.description or 'no description'}"
             for c in top_candidates
         )
 
-        prompt = f"""User wants commands for: "{query}"
+        prompt = f"""User is searching for: "{query}"
 
-Here are the most relevant candidates:
+Here are some saved commands:
 {command_list}
 
-Return ONLY a JSON array with the best matches (max {max_results}):
+Which ones are most relevant? Reply with a JSON array of the best ones (max {max_results}).
+
+Format (be flexible):
 [
-  {{"id": 42, "why": "short explanation why this helps", "order": 1}},
+  {{"id": 123, "why": "short reason", "rank": 1}},
   ...
 ]
+
+Only output the JSON array.
 """
 
         try:
             with self._model_lock:
                 output = self._model(
                     prompt,
-                    max_tokens=280,
-                    temperature=0.15,
+                    max_tokens=300,
+                    temperature=0.2,
+                    stop=["\n\n"],
                 )
             text = output["choices"][0]["text"].strip()
 
+            # Very tolerant extraction of JSON array
             start = text.find("[")
             end = text.rfind("]")
-            if start != -1 and end != -1:
+            if start != -1 and end != -1 and end > start:
                 text = text[start:end+1]
 
-            results = json.loads(text)
+            # Remove common junk
+            text = text.replace("```json", "").replace("```", "").strip()
+
+            # Try to fix common small-model JSON mistakes
+            text = re.sub(r",\s*]", "]", text)
+            text = re.sub(r",\s*}", "}", text)
+
+            results = json.loads(text) if text else []
 
             id_to_cmd = {c.id: c for c in top_candidates}
             enriched = []
             for r in results:
-                cid = r.get("id")
+                cid = r.get("id") or r.get("ID")
                 if cid in id_to_cmd:
                     enriched.append({
                         "command": id_to_cmd[cid],
-                        "why": r.get("why", ""),
-                        "suggested_order": r.get("order", 99)
+                        "why": r.get("why", r.get("reason", "Relevant match")),
+                        "suggested_order": r.get("rank", r.get("order", 99))
                     })
-            return sorted(enriched, key=lambda x: x.get("suggested_order", 99))
+
+            if not enriched:
+                # Fallback: return top keyword matches
+                return [{"command": c, "why": "Keyword match", "suggested_order": i}
+                        for i, (_, c) in enumerate(scored[:max_results])]
+
+            return sorted(enriched, key=lambda x: x.get("suggested_order", 99))[:max_results]
+
         except Exception as e:
             print(f"[Categorizer] Semantic search failed: {e}")
-            # Fallback to keyword results
+            # Graceful fallback
             return [{"command": c, "why": "Keyword match", "suggested_order": i}
                     for i, (_, c) in enumerate(scored[:max_results])]
 
     def suggest_new_commands(self, query: str, max_results: int = 6) -> list[dict]:
         """
         Ask the LLM to generate brand new useful commands for a natural language query.
-        These are not from the user's library — they are recommendations.
+        Very tolerant parsing.
         """
         if not self.is_available():
             return []
 
-        prompt = f"""The user wants help with: "{query}"
+        prompt = f"""User is looking for help with: "{query}"
 
-Suggest {max_results} practical shell commands that would help them.
-For each command, provide:
-- the actual command
-- a short description
-- a short "why it helps" explanation
+Suggest up to {max_results} useful shell commands.
+For each, give:
+- command
+- description (one sentence)
+- why (short reason it's relevant)
 
-Return ONLY a JSON array:
+Return as JSON array only:
 [
-  {{
-    "command": "the actual command",
-    "description": "one sentence what it does",
-    "why": "why this is relevant to the query"
-  }},
+  {{"command": "...", "description": "...", "why": "..."}},
   ...
 ]
 """
@@ -322,8 +338,8 @@ Return ONLY a JSON array:
             with self._model_lock:
                 output = self._model(
                     prompt,
-                    max_tokens=400,
-                    temperature=0.3,
+                    max_tokens=350,
+                    temperature=0.25,
                 )
             text = output["choices"][0]["text"].strip()
 
@@ -332,7 +348,11 @@ Return ONLY a JSON array:
             if start != -1 and end != -1:
                 text = text[start:end+1]
 
-            suggestions = json.loads(text)
+            text = text.replace("```json", "").replace("```", "").strip()
+            text = re.sub(r",\s*]", "]", text)
+            text = re.sub(r",\s*}", "}", text)
+
+            suggestions = json.loads(text) if text else []
             return suggestions[:max_results]
         except Exception as e:
             print(f"[Categorizer] suggest_new_commands failed: {e}")
