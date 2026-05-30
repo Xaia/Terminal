@@ -278,14 +278,16 @@ class CommandStore:
         return [Command.from_row(row) for row in cur.fetchall()]
 
     def get_all_groups(self) -> list[CommandGroup]:
-        """Return groups based on current categories + any user-created groups."""
+        """Return groups based on current categories + any user-created groups.
+        Always sorted alphabetically for predictable UI.
+        """
         cur = self._conn.execute(
             """
             SELECT category as name, COUNT(*) as command_count
             FROM commands
             WHERE is_hidden = 0
             GROUP BY category
-            ORDER BY command_count DESC
+            ORDER BY name ASC
             """
         )
 
@@ -314,6 +316,9 @@ class CommandStore:
                         is_user_created=bool(row["is_user_created"]),
                     )
                 )
+
+        # Final alphabetic sort (in case user groups were appended)
+        groups.sort(key=lambda g: g.name.lower())
         return groups
 
     def get_command(self, command_id: int) -> Command | None:

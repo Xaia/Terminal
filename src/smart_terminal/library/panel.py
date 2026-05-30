@@ -127,7 +127,8 @@ class LibraryPanel(QWidget):
                     cat_item.addChild(sub_item)
                     parent = sub_item
 
-                for cmd in sorted(cmds, key=lambda c: -c.times_used):
+                # Sort commands newest first (stable and useful for history-style library)
+                for cmd in sorted(cmds, key=lambda c: c.timestamp, reverse=True):
                     cmd_text = cmd.command[:70] + ("…" if len(cmd.command) > 70 else "")
                     cmd_item = QTreeWidgetItem([cmd_text])
                     cmd_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
