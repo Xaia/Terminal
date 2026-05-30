@@ -58,14 +58,13 @@ class SmartTerminalApp(QMainWindow):
         # Load model asynchronously on startup if configured
         initial_model = self.settings_manager.get_effective_llm_model_path()
         if initial_model:
-            if self._ensure_llm_package_available():
-                self._load_llm_model_async(initial_model)
-            else:
-                self._llm_status_label.setText("LLM: Package missing")
-                self._llm_status_label.setStyleSheet("color: #f44336; padding: 0 8px;")
-                self._llm_status_label.setToolTip(
-                    "Run: uv pip install -e '.[llm]'  (or uv sync --extra llm)"
-                )
+            self._load_llm_model_async(initial_model)
+        else:
+            self._llm_status_label.setText("LLM: No model")
+            self._llm_status_label.setStyleSheet("color: #FF9800; padding: 0 8px;")
+            self._llm_status_label.setToolTip(
+                "Open Settings (Ctrl+,) → AI / LLM tab to download a small model"
+            )
 
         self._setup_ui()
         self._setup_actions()
@@ -307,17 +306,15 @@ class SmartTerminalApp(QMainWindow):
         self.statusBar().showMessage("Re-categorization complete", 2500)
 
     def _ensure_llm_package_available(self) -> bool:
-        """Check if llama-cpp-python is importable. If not, show guidance."""
+        """Check if llama-cpp-python is importable."""
         try:
             import llama_cpp  # noqa: F401
             return True
         except ImportError:
             print(
-                "\n[Smart Terminal] LLM support is not installed.\n"
-                "To enable automatic command categorization and descriptions, run:\n\n"
-                "    uv pip install -e '.[llm]'\n"
-                "or\n"
-                "    uv sync --extra llm\n"
+                "\n[Smart Terminal] llama-cpp-python is missing.\n"
+                "This usually means the installation didn't complete successfully.\n"
+                "Try running: uv sync\n"
             )
             return False
 

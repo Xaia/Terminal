@@ -74,11 +74,10 @@ class CommandCategorizer:
             return True
         except ImportError:
             print(
-                "[Categorizer] ERROR: llama-cpp-python is not installed.\n"
-                "Install it with:\n"
-                "    uv pip install -e '.[llm]'\n"
-                "or\n"
-                "    uv sync --extra llm"
+                "[Categorizer] llama-cpp-python is not installed.\n"
+                "This usually means the installation was incomplete.\n"
+                "Try running in the project folder:\n"
+                "    uv sync\n"
             )
             self._available = False
             self._model = None

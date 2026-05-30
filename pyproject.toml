@@ -11,10 +11,9 @@ dependencies = [
     "pyte>=0.8.2",
     "python-dotenv>=1.2.2",
     "rich>=15.0.0",
-]
-
-[project.optional-dependencies]
-llm = [
+    # LLM support for automatic command categorization and descriptions.
+    # This can make the first installation slower (especially on Linux)
+    # because llama-cpp-python often needs to compile.
     "llama-cpp-python>=0.2.0",
     "huggingface_hub>=0.20.0",
 ]

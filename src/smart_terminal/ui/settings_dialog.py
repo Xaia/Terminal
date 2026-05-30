@@ -264,11 +264,9 @@ class SettingsDialog(QDialog):
         )
         if not package_ok:
             msg += (
-                "\n\n⚠️  The 'llama-cpp-python' package is still missing.\n"
-                "Install it with:\n"
-                "    uv pip install -e '.[llm]'\n"
-                "or\n"
-                "    uv sync --extra llm"
+                "\n\n⚠️  The 'llama-cpp-python' package appears to be missing.\n"
+                "Try running in the Terminal folder:\n"
+                "    uv sync"
             )
 
         QMessageBox.information(self, "Download Complete", msg)

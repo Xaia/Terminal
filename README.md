@@ -42,38 +42,29 @@ Early development. Core architecture chosen:
 - Export/import of your personal command knowledge base
 - Configurable terminal profiles (shell, font, colors)
 
-## Installation (Development)
+## Installation
+
+The recommended (and simplest) way:
 
 ```bash
-cd ~/code/Terminal
+git clone https://github.com/Xaia/Terminal.git
+cd Terminal
 uv sync
-
-# Run the app
 uv run smart-terminal
 ```
 
-### LLM Setup (for smart grouping)
+**Important:** On the very first `uv sync`, `llama-cpp-python` (the library that powers the smart command categorization) may take a long time to compile (5–20 minutes on Linux is normal). This only happens once.
 
-The smart categorization is optional at first. To enable full auto-grouping:
+After installation, the app should "just work" — including automatic saving and AI categorization of your commands.
 
-1. Install the optional LLM backend:
+### First Run
 
-```bash
-# On Linux, for best CPU performance:
-CMAKE_ARGS="-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS" \
-uv pip install llama-cpp-python --no-build-isolation
-```
+1. The app will start with no AI model configured.
+2. Go to **Settings → AI / LLM** (or press `Ctrl+,`).
+3. Use one of the **Download** buttons to get a small recommended model (Gemma-2-2B is a great default).
+4. The app will automatically start using the model for command categorization and smart descriptions.
 
-2. Download a small model (example):
-
-```bash
-# Recommended starting point (small + excellent at this task)
-# Download from Hugging Face (e.g. bartowski or TheBloke quantizations)
-mkdir -p ~/.config/smart-terminal/models
-# Then place a .gguf file there, e.g. gemma-2-2b-it.Q4_K_M.gguf
-```
-
-The app will detect available models in settings.
+You only need to download a model once. After that, everything (including the smart command library) works completely offline.
 
 ## Roadmap
 
