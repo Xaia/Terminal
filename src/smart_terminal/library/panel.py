@@ -395,7 +395,6 @@ class LibraryPanel(QWidget):
                 QApplication.clipboard().setText(cmd_text)
             elif action == save_action:
                 # Save the AI suggestion as a new command
-                from smart_terminal.library.models import Command
                 new_cmd = Command(command=cmd_text, cwd="~", description=data.get("description"))
                 self.store.save_command(new_cmd)
                 self.refresh()

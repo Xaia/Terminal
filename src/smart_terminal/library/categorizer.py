@@ -122,25 +122,25 @@ class CommandCategorizer:
             return self._heuristic_fallback(command)
 
     def _build_prompt(self, command: Command) -> str:
-        """Prompt tuned for small models like Gemma-2-2B. Encourages good subcategories and descriptions."""
-        return f"""You are an expert at understanding Linux shell commands.
-
-Analyze this command and return a JSON object.
+        """Prompt tuned for small models. Strongly pushes package managers into the 'package' category."""
+        return f"""You are an expert at classifying Linux shell commands.
 
 Command: {command.command}
-Working directory: {command.cwd}
+Directory: {command.cwd}
 
-Rules:
-- "category" must be one of: git, docker, kubernetes, python, system, network, file, database, security, package, other
-- Use "subcategory" when it adds value (examples: git→commit, docker→compose, system→package, package→update). Leave empty if not useful.
-- "description" must be one clear, helpful sentence explaining what the command actually does for a human.
+Choose the best category from this list:
+git, docker, kubernetes, python, system, network, file, database, security, package, other
 
-Return ONLY this JSON, nothing else:
+**Important rule:** Commands using dnf, yum, apt, apt-get, pacman, zypper, flatpak, or snap must use category="package".
+
+Provide a useful "subcategory" when possible (update, install, remove, search, etc.).
+
+Return ONLY this exact JSON (no extra text):
 {{
-  "category": "...",
-  "subcategory": "...",
-  "tags": ["tag1", "tag2"],
-  "description": "One clear sentence..."
+  "category": "package",
+  "subcategory": "update",
+  "tags": ["system"],
+  "description": "One clear sentence describing what the command does."
 }}
 """
 
@@ -362,17 +362,24 @@ Return as JSON array only:
             return []
 
     def _heuristic_fallback(self, command: Command) -> CategorizationResult:
-        """Rule-based categorization. Used when LLM fails or as quick classification."""
+        """Stronger rule-based categorization for common cases (used as fallback)."""
         cmd = command.command.lower().strip()
 
-        # Package managers (dnf, yum, apt, pacman, etc.)
-        if any(x in cmd for x in ["dnf ", "yum ", "apt ", "apt-get", "pacman", "zypper", "apk "]):
+        # Package managers - very high priority
+        package_managers = ["dnf ", "yum ", "apt ", "apt-get", "pacman", "zypper ", "apk ", "flatpak ", "snap "]
+        if any(pm in cmd for pm in package_managers):
             sub = None
-            if any(x in cmd for x in ["update", "upgrade", "install", "remove"]):
-                sub = "package"
+            if any(x in cmd for x in ["update", "upgrade", "dist-upgrade"]):
+                sub = "update"
+            elif any(x in cmd for x in ["install", "reinstall"]):
+                sub = "install"
+            elif any(x in cmd for x in ["remove", "purge", "erase", "autoremove"]):
+                sub = "remove"
+            elif any(x in cmd for x in ["search", "info", "show"]):
+                sub = "search"
             return CategorizationResult(category="package", subcategory=sub, tags=["system", "package"])
 
-        if any(x in cmd for x in ["git ", "git-", "git add", "git commit", "git push", "git pull"]):
+        if any(x in cmd for x in ["git ", "git-", "git add", "git commit", "git push", "git pull", "git status"]):
             return CategorizationResult(category="git", tags=["vcs"])
         if any(x in cmd for x in ["docker", "podman", "docker-compose"]):
             return CategorizationResult(category="docker", tags=["container"])
@@ -380,11 +387,11 @@ Return as JSON array only:
             return CategorizationResult(category="kubernetes", tags=["k8s"])
         if any(x in cmd for x in ["python", "pip ", "uv ", "poetry", "pytest"]):
             return CategorizationResult(category="python", tags=["dev"])
-        if any(x in cmd for x in ["systemctl", "journalctl", "dmesg", "lsblk", "df ", "free -", "top ", "htop"]):
+        if any(x in cmd for x in ["systemctl", "journalctl", "dmesg", "lsblk", "df ", "free -", "top ", "htop", "ps "]):
             return CategorizationResult(category="system", tags=["admin"])
         if any(x in cmd for x in ["ssh ", "scp ", "rsync", "curl ", "wget ", "nmap", "ping "]):
             return CategorizationResult(category="network", tags=["net"])
-        if any(x in cmd for x in ["ls ", "find ", "grep ", "awk ", "sed ", "cat ", "cp ", "mv ", "rm ", "mkdir"]):
+        if any(x in cmd for x in ["ls ", "find ", "grep ", "awk ", "sed ", "cat ", "cp ", "mv ", "rm ", "mkdir", "chmod", "chown"]):
             return CategorizationResult(category="file", tags=["fs"])
 
         return CategorizationResult(category="other")

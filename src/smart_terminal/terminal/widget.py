@@ -553,34 +553,36 @@ class TerminalWidget(QWidget):
 
     def _should_capture_line(self, line: str) -> bool:
         """
-        Filter out things we almost never want to save as commands:
-        - Password prompts
-        - Yes/No confirmations
-        - Very short or noisy lines
+        Filter out interactive prompts and noise that are not real commands.
         """
-        if not line or len(line) < 2:
+        if not line or len(line.strip()) < 2:
             return False
 
-        line_lower = line.lower().strip()
+        stripped = line.strip()
+        line_lower = stripped.lower()
 
-        # Password / passphrase prompts
-        password_patterns = [
-            "password", "passphrase", "sudo password", "[sudo] password",
-            "enter password", "authentication token"
+        # Password / sudo password prompts
+        if any(p in line_lower for p in ["password", "passphrase", "[sudo] password", "enter password"]):
+            return False
+
+        # Common confirmation / interactive prompts
+        confirmation_prompts = [
+            "proceed with changes", "are you sure", "continue?", 
+            "overwrite", "remove", "delete", "install", "upgrade"
         ]
-        if any(p in line_lower for p in password_patterns):
+        if any(p in line_lower for p in confirmation_prompts) and any(x in line_lower for x in ["(y/n)", "y/n", "[y/n]", "yes/no"]):
             return False
 
-        # Common interactive prompts that aren't real commands
-        if line_lower in {"y", "n", "yes", "no", "q", "quit", "exit"}:
+        # Standalone yes/no answers or very short responses
+        if line_lower in {"y", "n", "yes", "no", "q", "quit", "c", "continue"}:
             return False
 
-        # Don't save lines that are just dots or progress indicators
-        if line.strip() in {".", "..", "...", "...."}:
+        # Don't capture pure progress or pager output
+        if stripped in {".", "..", "...", "...."} or stripped.startswith("..."):
             return False
 
-        # Very long lines without spaces are unlikely to be normal commands
-        if len(line) > 200 and " " not in line:
+        # Very long lines without spaces are suspicious (base64, etc.)
+        if len(stripped) > 180 and " " not in stripped:
             return False
 
         return True
