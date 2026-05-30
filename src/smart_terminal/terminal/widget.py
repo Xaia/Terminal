@@ -18,12 +18,10 @@ from typing import Optional
 
 from ptyprocess import PtyProcess
 from pyte import HistoryScreen, Stream
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize
-from PyQt6.QtGui import QFont, QTextCursor, QKeyEvent
-from dataclasses import dataclass, field
-from PyQt6.QtCore import QMimeData
-from PyQt6.QtGui import QClipboard, QGuiApplication
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize, QMimeData
+from PyQt6.QtGui import QClipboard, QFont, QGuiApplication, QKeyEvent, QTextCursor
 from PyQt6.QtWidgets import QTextEdit, QWidget, QVBoxLayout
+from dataclasses import dataclass, field
 
 
 class TerminalTextEdit(QTextEdit):
@@ -436,6 +434,25 @@ class TerminalWidget(QWidget):
         # Space bar — this was the missing piece
         if key == Qt.Key.Key_Space:
             self._process.write(b" ")
+            return
+
+        # --- Paste handling (this was missing) ---
+        is_paste = False
+        if (modifiers & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_V:
+            is_paste = True
+        elif (modifiers & Qt.KeyboardModifier.ShiftModifier) and key == Qt.Key.Key_Insert:
+            is_paste = True
+
+        if is_paste:
+            clipboard = QGuiApplication.clipboard()
+            # Try normal clipboard first (Ctrl+V)
+            paste_text = clipboard.text(QClipboard.Mode.Clipboard)
+            if not paste_text:
+                # Fallback to selection clipboard (middle-click paste on Linux)
+                paste_text = clipboard.text(QClipboard.Mode.Selection)
+
+            if paste_text:
+                self.send_text(paste_text)
             return
 
         # Ctrl + letter (Ctrl+C, Ctrl+D, Ctrl+L, etc.)
