@@ -58,7 +58,14 @@ class SmartTerminalApp(QMainWindow):
         # Load model asynchronously on startup if configured
         initial_model = self.settings_manager.get_effective_llm_model_path()
         if initial_model:
-            self._load_llm_model_async(initial_model)
+            if self._ensure_llm_package_available():
+                self._load_llm_model_async(initial_model)
+            else:
+                self._llm_status_label.setText("LLM: Package missing")
+                self._llm_status_label.setStyleSheet("color: #f44336; padding: 0 8px;")
+                self._llm_status_label.setToolTip(
+                    "Run: uv pip install -e '.[llm]'  (or uv sync --extra llm)"
+                )
 
         self._setup_ui()
         self._setup_actions()
@@ -298,6 +305,21 @@ class SmartTerminalApp(QMainWindow):
                     )
         self.library_panel.refresh()
         self.statusBar().showMessage("Re-categorization complete", 2500)
+
+    def _ensure_llm_package_available(self) -> bool:
+        """Check if llama-cpp-python is importable. If not, show guidance."""
+        try:
+            import llama_cpp  # noqa: F401
+            return True
+        except ImportError:
+            print(
+                "\n[Smart Terminal] LLM support is not installed.\n"
+                "To enable automatic command categorization and descriptions, run:\n\n"
+                "    uv pip install -e '.[llm]'\n"
+                "or\n"
+                "    uv sync --extra llm\n"
+            )
+            return False
 
     def _re_categorize_single(self, command_id: int):
         """Re-categorize one specific command from the library."""

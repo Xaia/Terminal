@@ -72,6 +72,17 @@ class CommandCategorizer:
             self._available = True
             print("[Categorizer] Model loaded successfully.")
             return True
+        except ImportError:
+            print(
+                "[Categorizer] ERROR: llama-cpp-python is not installed.\n"
+                "Install it with:\n"
+                "    uv pip install -e '.[llm]'\n"
+                "or\n"
+                "    uv sync --extra llm"
+            )
+            self._available = False
+            self._model = None
+            return False
         except Exception as e:
             print(f"[Categorizer] Failed to load model: {e}")
             self._available = False

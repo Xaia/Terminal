@@ -250,12 +250,28 @@ class SettingsDialog(QDialog):
         progress.close()
         self.model_path_edit.setText(local_path)
         self.model_path_edit.setToolTip(local_path)
-        QMessageBox.information(
-            self,
-            "Download Complete",
-            f"Model downloaded successfully!\n\nPath:\n{local_path}\n\n"
-            "Click Apply or OK to use it."
+
+        # Check if the Python package is installed
+        try:
+            import llama_cpp  # noqa: F401
+            package_ok = True
+        except ImportError:
+            package_ok = False
+
+        msg = (
+            f"Model downloaded successfully!\n\n{local_path}\n\n"
+            "Click Apply or OK to load it."
         )
+        if not package_ok:
+            msg += (
+                "\n\n⚠️  The 'llama-cpp-python' package is still missing.\n"
+                "Install it with:\n"
+                "    uv pip install -e '.[llm]'\n"
+                "or\n"
+                "    uv sync --extra llm"
+            )
+
+        QMessageBox.information(self, "Download Complete", msg)
 
     def _download_failed(self, error: str, progress: QProgressDialog):
         progress.close()

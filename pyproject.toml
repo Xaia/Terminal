@@ -13,6 +13,12 @@ dependencies = [
     "rich>=15.0.0",
 ]
 
+[project.optional-dependencies]
+llm = [
+    "llama-cpp-python>=0.2.0",
+    "huggingface_hub>=0.20.0",
+]
+
 [project.scripts]
 smart-terminal = "smart_terminal.main:run_app"
 
