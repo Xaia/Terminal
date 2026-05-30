@@ -252,10 +252,12 @@ class TerminalWidget(QWidget):
         html_lines = []
 
         # History comes first (older lines).
-        # Note: pyte's HistoryScreen can contain float('nan') as sentinel values for empty slots.
-        # We must skip them.
+        # pyte's HistoryScreen can contain float('nan') or even int values as internal
+        # sentinel / placeholder entries in the history deque. We must skip anything
+        # that is not a proper Line object.
         for line in self._screen.history:
-            if isinstance(line, float):   # pyte internal sentinel (nan)
+            if isinstance(line, (int, float)):
+                # pyte internal sentinel (nan or int placeholder)
                 continue
 
             line_html = []
@@ -291,12 +293,19 @@ class TerminalWidget(QWidget):
         # Then current visible screen
         buffer = self._screen.buffer
         for y in range(self._screen.lines):
+            line_obj = buffer[y]
+
+            # Defensive: skip if for some reason the line is not a proper Line
+            if isinstance(line_obj, (int, float)):
+                html_lines.append("&nbsp;")
+                continue
+
             line_html = []
             current_style = None
             run_text = []
 
             for x in range(self._screen.columns):
-                char = buffer[y][x]
+                char = line_obj[x]
                 style = self._char_style(char)
 
                 if style != current_style:
