@@ -96,6 +96,8 @@ class SmartTerminalApp(QMainWindow):
         self.library_panel.command_run_requested.connect(self._run_in_active_terminal)
         self.library_panel.re_categorize_requested.connect(self._re_categorize_single)
         self.library_panel.re_categorize_all_requested.connect(self._auto_re_categorize_uncategorized)
+        self.library_panel.re_categorize_category_requested.connect(self._re_categorize_category)
+        self.library_panel.force_re_categorize_all_requested.connect(self._force_re_categorize_all)
         self.splitter.addWidget(self.library_panel)
 
         # === Right: Terminal area ===
@@ -342,6 +344,81 @@ class SmartTerminalApp(QMainWindow):
             self.statusBar().showMessage("Command re-categorized", 2000)
         else:
             self.statusBar().showMessage("Re-categorization failed", 2000)
+
+    def _re_categorize_category(self, category_name: str):
+        """Re-categorize all commands that currently belong to a specific category."""
+        if not self.categorizer.is_available():
+            QMessageBox.information(self, "LLM Not Available", "Please configure a model in Settings first.")
+            return
+
+        commands = self.command_store.get_by_category(category_name)
+        if not commands:
+            self.statusBar().showMessage(f"No commands found in category '{category_name}'", 2000)
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Re-categorize Category",
+            f"Re-categorize all {len(commands)} commands currently in '{category_name}' using the LLM?\n\nThis may take a while.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self.statusBar().showMessage(f"Re-categorizing {len(commands)} commands in '{category_name}'...", 0)
+
+        for cmd in commands:
+            if cmd.id:
+                result = self.categorizer.categorize(cmd)
+                if result:
+                    self.command_store.update_category(
+                        cmd.id,
+                        category=result.category,
+                        subcategory=result.subcategory,
+                        tags=result.tags,
+                        description=result.reasoning,
+                    )
+        self.library_panel.refresh()
+        self.statusBar().showMessage(f"Finished re-categorizing '{category_name}'", 3000)
+
+    def _force_re_categorize_all(self):
+        """Force re-categorization of ALL commands in the library (can be very slow)."""
+        if not self.categorizer.is_available():
+            QMessageBox.information(self, "LLM Not Available", "Please configure a model in Settings first.")
+            return
+
+        all_commands = self.command_store.get_recent(10000)
+        if not all_commands:
+            self.statusBar().showMessage("No commands in library", 2000)
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Re-categorize Everything",
+            f"This will re-run the LLM on ALL {len(all_commands)} commands in your library.\n\n"
+            "This can take a long time. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self.statusBar().showMessage(f"Re-categorizing all {len(all_commands)} commands...", 0)
+
+        for cmd in all_commands:
+            if cmd.id:
+                result = self.categorizer.categorize(cmd)
+                if result:
+                    self.command_store.update_category(
+                        cmd.id,
+                        category=result.category,
+                        subcategory=result.subcategory,
+                        tags=result.tags,
+                        description=result.reasoning,
+                    )
+        self.library_panel.refresh()
+        self.statusBar().showMessage("Finished re-categorizing all commands", 4000)
 
     def _on_model_loaded(self, success: bool, path: str):
         try:

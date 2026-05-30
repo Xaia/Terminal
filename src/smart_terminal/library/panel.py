@@ -21,8 +21,10 @@ class LibraryPanel(QWidget):
     # Signals for the main app
     command_insert_requested = pyqtSignal(str)
     command_run_requested = pyqtSignal(str)
-    re_categorize_requested = pyqtSignal(int)      # single command_id
-    re_categorize_all_requested = pyqtSignal()     # re-categorize uncategorized
+    re_categorize_requested = pyqtSignal(int)           # single command_id
+    re_categorize_all_requested = pyqtSignal()          # re-categorize uncategorized
+    re_categorize_category_requested = pyqtSignal(str)  # re-categorize all in a specific category
+    force_re_categorize_all_requested = pyqtSignal()    # force re-categorize everything
 
     def __init__(self, store: CommandStore, categorizer: CommandCategorizer | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -377,8 +379,8 @@ class LibraryPanel(QWidget):
 
         data = item.data(0, Qt.ItemDataRole.UserRole)
 
+        # AI Suggestion
         if isinstance(data, dict) and data.get("is_suggestion"):
-            # AI Suggestion context menu
             menu = QMenu(self)
             insert_action = menu.addAction("Insert into terminal")
             run_action = menu.addAction("Run in terminal")
@@ -399,16 +401,25 @@ class LibraryPanel(QWidget):
                 from PyQt6.QtWidgets import QApplication
                 QApplication.clipboard().setText(cmd_text)
             elif action == save_action:
-                # Save the AI suggestion as a new command
                 new_cmd = Command(command=cmd_text, cwd="~", description=data.get("description"))
                 self.store.save_command(new_cmd)
                 self.refresh()
             return
 
+        # Category or Subcategory node
+        if isinstance(data, CommandGroup) or isinstance(data, str):
+            category_name = data.name if isinstance(data, CommandGroup) else data
+            menu = QMenu(self)
+            recat_action = menu.addAction(f"Re-categorize all in '{category_name}'")
+            action = menu.exec(self.tree.mapToGlobal(pos))
+            if action == recat_action:
+                self.re_categorize_category_requested.emit(category_name)
+            return
+
+        # Normal Command
         if not isinstance(data, Command):
             return
 
-        # Normal saved Command context menu
         menu = QMenu(self)
         insert_action = menu.addAction("Insert into terminal")
         run_action = menu.addAction("Run in terminal")
@@ -497,12 +508,12 @@ class LibraryPanel(QWidget):
         self.refresh()
 
     def _on_refresh_clicked(self):
-        """Ask the main app to re-categorize uncategorized commands."""
+        """Re-categorize only currently uncategorized commands (fast)."""
         self.re_categorize_all_requested.emit()
 
     def _on_recat_all_clicked(self):
-        """Trigger bulk re-categorization of everything (with confirmation in the app layer)."""
-        self.re_categorize_all_requested.emit()  # For now reuse the same signal; app can decide behavior
+        """Force re-categorize ALL commands using the LLM (can be slow)."""
+        self.force_re_categorize_all_requested.emit()
 
     # New signal for bulk re-categorization
     re_categorize_all_requested = pyqtSignal()
