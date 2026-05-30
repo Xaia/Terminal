@@ -3,8 +3,8 @@ Real PTY-backed terminal widget for Smart Terminal.
 
 This is a genuine terminal:
 - Uses ptyprocess to spawn a real shell attached to a PTY.
-- Uses pyte for proper VT emulation (screen buffer, attributes, cursor).
-- Renders into a QPlainTextEdit (or custom widget in future for better performance).
+- Uses pyte for proper VT emulation (screen buffer + full character attributes).
+- Renders with rich text (ANSI colors, bold, underline, etc.) via QTextEdit.
 
 The shell running here is a real /bin/bash (or zsh, fish, etc.).
 """
@@ -20,7 +20,7 @@ from ptyprocess import PtyProcess
 from pyte import Screen, Stream
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize
 from PyQt6.QtGui import QFont, QTextCursor, QKeyEvent
-from PyQt6.QtWidgets import QPlainTextEdit, QWidget, QVBoxLayout
+from PyQt6.QtWidgets import QTextEdit, QWidget, QVBoxLayout
 
 
 class TerminalWidget(QWidget):
@@ -46,11 +46,11 @@ class TerminalWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.text_edit = QPlainTextEdit()
+        self.text_edit = QTextEdit()
         self.text_edit.setReadOnly(True)   # Display only - we handle all input ourselves
         self.text_edit.setFont(QFont("JetBrains Mono", 11))
         self.text_edit.setStyleSheet("""
-            QPlainTextEdit {
+            QTextEdit {
                 background-color: #1e1e1e;
                 color: #d4d4d4;
                 border: none;
@@ -114,32 +114,123 @@ class TerminalWidget(QWidget):
                 break
 
     def _render_screen(self) -> None:
-        """Render the current pyte screen state into the QPlainTextEdit."""
-        if not self._screen:
+        """Render the pyte screen buffer as rich HTML with ANSI colors and attributes."""
+        if not self._screen or not self._dirty:
             return
 
-        if not self._dirty:
-            return
+        html_lines = []
+        buffer = self._screen.buffer
 
-        # Build the display text from pyte's screen buffer
-        lines = list(self._screen.display)
+        for y in range(self._screen.lines):
+            line_html = []
+            current_style = None
+            run_text = []
 
-        # Simple render (we can add colors/attributes later)
-        text = "\n".join(lines).rstrip("\n")
+            for x in range(self._screen.columns):
+                char = buffer[y][x]
+                style = self._char_style(char)
 
-        # Only update if actually different
-        if self.text_edit.toPlainText() != text:
-            self.text_edit.setPlainText(text)
+                if style != current_style:
+                    if run_text:
+                        line_html.append(self._make_span(current_style, "".join(run_text)))
+                        run_text = []
+                    current_style = style
 
-            # Try to put cursor roughly where pyte thinks it is
-            cursor = self.text_edit.textCursor()
-            row = self._screen.cursor.y
-            col = self._screen.cursor.x
-            position = row * (self._screen.columns + 1) + col   # rough approximation
-            cursor.setPosition(min(position, len(text)))
-            self.text_edit.setTextCursor(cursor)
+                run_text.append(char.data)
+
+            if run_text:
+                line_html.append(self._make_span(current_style, "".join(run_text)))
+
+            html_lines.append("".join(line_html) or "&nbsp;")  # preserve empty lines
+
+        html = "<br>".join(html_lines)
+
+        # Wrap in a monospace div for safety
+        full_html = f'<div style="font-family: JetBrains Mono, monospace; white-space: pre;">{html}</div>'
+
+        self.text_edit.setHtml(full_html)
+
+        # Position Qt cursor approximately (good enough for now)
+        cursor = self.text_edit.textCursor()
+        row = self._screen.cursor.y
+        col = self._screen.cursor.x
+        # Very rough position calculation
+        approx_pos = row * (self._screen.columns + 4) + col
+        cursor.setPosition(min(approx_pos, len(self.text_edit.toPlainText())))
+        self.text_edit.setTextCursor(cursor)
 
         self._dirty = False
+
+    def _char_style(self, char) -> dict:
+        """Convert a pyte Char into a style dict."""
+        style = {}
+
+        fg = self._resolve_color(char.fg, default="#d4d4d4")
+        bg = self._resolve_color(char.bg, default="#1e1e1e")
+
+        if char.reverse:
+            fg, bg = bg, fg
+
+        style["color"] = fg
+        if bg != "#1e1e1e":  # only set background if non-default
+            style["background-color"] = bg
+
+        if char.bold:
+            style["font-weight"] = "bold"
+        if char.italics:
+            style["font-style"] = "italic"
+        if char.underscore:
+            style["text-decoration"] = "underline"
+        if char.strikethrough:
+            style["text-decoration"] = "line-through"
+
+        return style
+
+    def _resolve_color(self, color: str | int | tuple, default: str) -> str:
+        """Map pyte color names / codes to CSS hex colors."""
+        if color in (None, "default", ""):
+            return default
+
+        # Named colors (basic + bright)
+        color_map = {
+            "black": "#000000", "red": "#cd0000", "green": "#00cd00", "brown": "#cdcd00",
+            "blue": "#0000ee", "magenta": "#cd00cd", "cyan": "#00cdcd", "white": "#e5e5e5",
+            "brightblack": "#7f7f7f", "brightred": "#ff0000", "brightgreen": "#00ff00",
+            "brightbrown": "#ffff00", "brightblue": "#5c5cff", "brightmagenta": "#ff00ff",
+            "brightcyan": "#00ffff", "brightwhite": "#ffffff",
+        }
+
+        if isinstance(color, str):
+            return color_map.get(color.lower(), default)
+
+        if isinstance(color, int):
+            # Very rough 256-color approximation (good enough for first version)
+            if color < 16:
+                return list(color_map.values())[color]
+            elif color < 232:
+                # 6x6x6 cube
+                r = (color - 16) // 36
+                g = ((color - 16) % 36) // 6
+                b = (color - 16) % 6
+                return f"#{r*40+55:02x}{g*40+55:02x}{b*40+55:02x}"
+            else:
+                gray = (color - 232) * 10 + 8
+                return f"#{gray:02x}{gray:02x}{gray:02x}"
+
+        if isinstance(color, (list, tuple)) and len(color) == 3:
+            r, g, b = color
+            return f"#{r:02x}{g:02x}{b:02x}"
+
+        return default
+
+    def _make_span(self, style: dict, text: str) -> str:
+        """Create an HTML span with the given inline style."""
+        if not style:
+            return text.replace(" ", "&nbsp;")
+
+        style_str = "; ".join(f"{k}: {v}" for k, v in style.items())
+        safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace(" ", "&nbsp;")
+        return f'<span style="{style_str}">{safe_text}</span>'
 
     def _handle_key_event(self, event: QKeyEvent) -> None:
         """Central place that sends keyboard input to the real PTY."""
