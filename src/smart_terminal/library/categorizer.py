@@ -232,10 +232,12 @@ Output ONLY the sentence. No JSON, no quotes, no extra text.
                 scored.append((score, c))
 
         if not scored:
-            scored = [(0, c) for c in commands]
+            # No keyword overlap at all with the query.
+            # Do not return random high-usage commands — this pollutes the "From your library" section.
+            return []
 
         scored.sort(key=lambda x: (-x[0], -x[1].times_used))
-        top_candidates = [c for _, c in scored[:15]]
+        top_candidates = [c for _, c in scored[:12]]
 
         if not top_candidates:
             return []
@@ -248,18 +250,19 @@ Output ONLY the sentence. No JSON, no quotes, no extra text.
 
         prompt = f"""User is searching for: "{query}"
 
-Here are some saved commands:
+Here are saved commands from their history:
 {command_list}
 
-Which ones are most relevant? Reply with a JSON array of the best ones (max {max_results}).
+Return ONLY the commands that are **actually relevant** to the query. Be strict.
+If almost nothing is relevant, return an empty array [].
 
-Format (be flexible):
+Output format:
 [
-  {{"id": 123, "why": "short reason", "rank": 1}},
+  {{"id": 123, "why": "Brief reason it helps with the query", "rank": 1}},
   ...
 ]
 
-Only output the JSON array.
+Only output the JSON array. Do not add explanations outside the array.
 """
 
         try:

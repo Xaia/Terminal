@@ -282,7 +282,7 @@ class LibraryPanel(QWidget):
                 tree_item.setToolTip(0, tooltip)
                 lib_root.addChild(tree_item)
         else:
-            no_lib = QTreeWidgetItem(["No matching commands in your library"])
+            no_lib = QTreeWidgetItem([f"📚 From your library — no strong matches for '{query}'"])
             self.tree.addTopLevelItem(no_lib)
 
         # Section 2: AI Suggestions (new commands)
