@@ -56,6 +56,12 @@ class LibraryPanel(QWidget):
         self.search_box.textChanged.connect(self._on_search_changed)
         layout.addWidget(self.search_box)
 
+        # Back button (only visible in search mode)
+        self.back_btn = QPushButton("← Back to Library")
+        self.back_btn.setVisible(False)
+        self.back_btn.clicked.connect(self.show_library_view)
+        layout.addWidget(self.back_btn)
+
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setAlternatingRowColors(True)
@@ -72,6 +78,13 @@ class LibraryPanel(QWidget):
 
     def refresh(self) -> None:
         """Rebuild the entire category tree from the database."""
+        self.show_library_view()
+
+    def show_library_view(self):
+        """Show the normal category tree (exit search mode)."""
+        self.back_btn.setVisible(False)
+        if hasattr(self, 'refresh_btn'):
+            self.refresh_btn.setVisible(True)
         self.tree.clear()
         self._all_commands = []
 
@@ -86,13 +99,11 @@ class LibraryPanel(QWidget):
             self._all_commands.extend(commands)
             total += len(commands)
 
-            # Top-level category item
             cat_item = QTreeWidgetItem([f"{group.icon} {group.name} ({len(commands)})"])
             cat_item.setData(0, Qt.ItemDataRole.UserRole, group)
-            cat_item.setExpanded(True)  # Open by default as user requested
+            cat_item.setExpanded(True)
             self.tree.addTopLevelItem(cat_item)
 
-            # Group by subcategory
             by_sub: dict[str, list[Command]] = {}
             for cmd in commands:
                 sub = cmd.subcategory or "general"
@@ -100,7 +111,6 @@ class LibraryPanel(QWidget):
 
             for sub_name, cmds in sorted(by_sub.items()):
                 if sub_name == "general" and len(by_sub) == 1:
-                    # No need for extra "general" level if it's the only one
                     parent = cat_item
                 else:
                     sub_item = QTreeWidgetItem([f"  {sub_name} ({len(cmds)})"])
@@ -112,11 +122,8 @@ class LibraryPanel(QWidget):
                     cmd_text = cmd.command[:70] + ("…" if len(cmd.command) > 70 else "")
                     cmd_item = QTreeWidgetItem([cmd_text])
                     cmd_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
-
-                    # Rich tooltip on hover
                     tooltip = self._build_tooltip(cmd)
                     cmd_item.setToolTip(0, tooltip)
-
                     parent.addChild(cmd_item)
 
         self.status_label.setText(f"{total} commands across {len(groups)} categories")
@@ -151,7 +158,7 @@ class LibraryPanel(QWidget):
     def _on_search_changed(self, text: str) -> None:
         text = text.strip()
         if not text:
-            self._filter_tree(self.tree.invisibleRootItem(), "")
+            self.show_library_view()
             return
 
         # Natural language search using LLM if available and query looks like human intent
@@ -198,15 +205,22 @@ class LibraryPanel(QWidget):
         return len(text) > 4 or " " in text
 
     def _do_semantic_search(self, query: str) -> None:
-        """Use LLM to find relevant commands for a natural language query (runs in background)."""
+        """Perform natural language search with two sections:
+        1. From your library (existing commands)
+        2. AI Suggestions (new commands the LLM recommends)
+        """
+        self.back_btn.setVisible(True)
+        if hasattr(self, 'refresh_btn'):
+            self.refresh_btn.setVisible(False)
         self.tree.clear()
-        loading = QTreeWidgetItem([f"🔍 Thinking about: {query} ..."])
+
+        loading = QTreeWidgetItem([f"🔍 Searching for: {query} ..."])
         self.tree.addTopLevelItem(loading)
 
         from PyQt6.QtCore import QThread, pyqtSignal
 
         class SemanticSearchWorker(QThread):
-            results_ready = pyqtSignal(list)
+            results_ready = pyqtSignal(dict)
 
             def __init__(self, categorizer, store, query):
                 super().__init__()
@@ -215,9 +229,21 @@ class LibraryPanel(QWidget):
                 self.query = query
 
             def run(self):
-                candidates = self.store.get_recent(80)
-                results = self.categorizer.semantic_search(self.query, candidates, max_results=10)
-                self.results_ready.emit(results)
+                candidates = self.store.get_recent(60)
+
+                # 1. Library results (existing commands)
+                library_results = self.categorizer.semantic_search(self.query, candidates, max_results=8)
+
+                # 2. Ask LLM to suggest entirely new commands (not in library)
+                ai_suggestions = []
+                if self.categorizer.is_available():
+                    ai_suggestions = self.categorizer.suggest_new_commands(self.query, max_results=6)
+
+                self.results_ready.emit({
+                    "library": library_results,
+                    "ai": ai_suggestions,
+                    "query": self.query
+                })
 
         worker = SemanticSearchWorker(self.categorizer, self.store, query)
         worker.results_ready.connect(self._on_semantic_results)
@@ -228,32 +254,62 @@ class LibraryPanel(QWidget):
         self._search_workers.append(worker)
         self._search_workers = [w for w in self._search_workers if w.isRunning()]
 
-    def _on_semantic_results(self, results: list):
+    def _on_semantic_results(self, data: dict):
         self.tree.clear()
-        if not results:
-            item = QTreeWidgetItem(["No good matches found"])
-            self.tree.addTopLevelItem(item)
-            return
+        query = data.get("query", "")
 
-        root = QTreeWidgetItem([f"🔍 Smart results for your query"])
-        self.tree.addTopLevelItem(root)
-        root.setExpanded(True)
+        library_results = data.get("library", [])
+        ai_results = data.get("ai", [])
 
-        for item in results:
-            cmd: Command = item["command"]
-            why = item.get("why", "")
-            label = f"{cmd.command[:65]}{'…' if len(cmd.command) > 65 else ''}"
-            tree_item = QTreeWidgetItem([label])
-            tree_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
-            tooltip = f"<b>Why this matches:</b> {why}<br><br>" + self._build_tooltip(cmd)
-            tree_item.setToolTip(0, tooltip)
-            root.addChild(tree_item)
+        # Section 1: From your library
+        if library_results:
+            lib_root = QTreeWidgetItem([f"📚 From your library"])
+            self.tree.addTopLevelItem(lib_root)
+            lib_root.setExpanded(True)
+            for item in library_results:
+                cmd: Command = item["command"]
+                why = item.get("why", "")
+                label = f"{cmd.command[:60]}{'…' if len(cmd.command) > 60 else ''}"
+                tree_item = QTreeWidgetItem([label])
+                tree_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
+                tooltip = f"<b>Why relevant:</b> {why}<br><br>" + self._build_tooltip(cmd)
+                tree_item.setToolTip(0, tooltip)
+                lib_root.addChild(tree_item)
+        else:
+            no_lib = QTreeWidgetItem(["No matching commands in your library"])
+            self.tree.addTopLevelItem(no_lib)
+
+        # Section 2: AI Suggestions (new commands)
+        if ai_results:
+            ai_root = QTreeWidgetItem([f"🤖 AI Suggestions (new)"])
+            self.tree.addTopLevelItem(ai_root)
+            ai_root.setExpanded(True)
+            for suggestion in ai_results:
+                cmd_text = suggestion.get("command", "")
+                desc = suggestion.get("description", "")
+                why = suggestion.get("why", "")
+                label = f"{cmd_text[:60]}{'…' if len(cmd_text) > 60 else ''}"
+                tree_item = QTreeWidgetItem([label])
+                # For AI suggestions we store a dict instead of a saved Command
+                tree_item.setData(0, Qt.ItemDataRole.UserRole, {
+                    "is_suggestion": True,
+                    "command": cmd_text,
+                    "description": desc,
+                    "why": why
+                })
+                tooltip = f"<b>Why relevant:</b> {why}<br><br><b>Description:</b> {desc}"
+                tree_item.setToolTip(0, tooltip)
+                ai_root.addChild(tree_item)
+
+        self.status_label.setText(f"Search results for: {query}")
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         data = item.data(0, Qt.ItemDataRole.UserRole)
         if isinstance(data, Command):
-            # Double-click = "Use the command" → run it directly
             self.command_run_requested.emit(data.command)
+        elif isinstance(data, dict) and data.get("is_suggestion"):
+            # AI suggestion
+            self.command_run_requested.emit(data.get("command", ""))
 
     def _show_context_menu(self, pos) -> None:
         item = self.tree.itemAt(pos)
@@ -262,11 +318,39 @@ class LibraryPanel(QWidget):
 
         data = item.data(0, Qt.ItemDataRole.UserRole)
 
-        # Only show meaningful menu on actual command items
-        if not isinstance(data, Command):
-            # For categories/subcategories we can add future options (e.g. "Run all", "Hide group")
+        if isinstance(data, dict) and data.get("is_suggestion"):
+            # AI Suggestion context menu
+            menu = QMenu(self)
+            insert_action = menu.addAction("Insert into terminal")
+            run_action = menu.addAction("Run in terminal")
+            menu.addSeparator()
+            copy_action = menu.addAction("Copy to clipboard")
+            save_action = menu.addAction("Save to library")
+
+            action = menu.exec(self.tree.mapToGlobal(pos))
+            if not action:
+                return
+
+            cmd_text = data.get("command", "")
+            if action == insert_action:
+                self.command_insert_requested.emit(cmd_text)
+            elif action == run_action:
+                self.command_run_requested.emit(cmd_text)
+            elif action == copy_action:
+                from PyQt6.QtWidgets import QApplication
+                QApplication.clipboard().setText(cmd_text)
+            elif action == save_action:
+                # Save the AI suggestion as a new command
+                from smart_terminal.library.models import Command
+                new_cmd = Command(command=cmd_text, cwd="~", description=data.get("description"))
+                self.store.save_command(new_cmd)
+                self.refresh()
             return
 
+        if not isinstance(data, Command):
+            return
+
+        # Normal saved Command context menu
         menu = QMenu(self)
         insert_action = menu.addAction("Insert into terminal")
         run_action = menu.addAction("Run in terminal")
@@ -279,6 +363,41 @@ class LibraryPanel(QWidget):
         edit_action = menu.addAction("Edit notes / tags...")
         hide_action = menu.addAction("Hide this command")
         delete_action = menu.addAction("Delete permanently")
+
+        action = menu.exec(self.tree.mapToGlobal(pos))
+        if not action:
+            return
+
+        if action == insert_action:
+            self.command_insert_requested.emit(data.command)
+        elif action == run_action:
+            self.command_run_requested.emit(data.command)
+        elif action == copy_action:
+            from PyQt6.QtWidgets import QApplication
+            QApplication.clipboard().setText(data.command)
+        elif action == fav_action:
+            self.store.set_favorite(data.id, not data.is_favorite)
+            self.refresh()
+        elif action == re_categorize_action:
+            if data.id is not None:
+                self.re_categorize_requested.emit(data.id)
+        elif action == edit_action:
+            print(f"[TODO] Open edit dialog for command #{data.id}")
+        elif action == hide_action:
+            self.store.set_favorite(data.id, True)
+            self.refresh()
+        elif action == delete_action:
+            if data.id is not None:
+                reply = QMessageBox.question(
+                    self,
+                    "Delete Command",
+                    f"Delete this command permanently?\n\n{data.command}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No
+                )
+                if reply == QMessageBox.StandardButton.Yes:
+                    self.store.delete_command(data.id)
+                    self.refresh()
 
         action = menu.exec(self.tree.mapToGlobal(pos))
         if not action:

@@ -291,6 +291,53 @@ Return ONLY a JSON array with the best matches (max {max_results}):
             return [{"command": c, "why": "Keyword match", "suggested_order": i}
                     for i, (_, c) in enumerate(scored[:max_results])]
 
+    def suggest_new_commands(self, query: str, max_results: int = 6) -> list[dict]:
+        """
+        Ask the LLM to generate brand new useful commands for a natural language query.
+        These are not from the user's library — they are recommendations.
+        """
+        if not self.is_available():
+            return []
+
+        prompt = f"""The user wants help with: "{query}"
+
+Suggest {max_results} practical shell commands that would help them.
+For each command, provide:
+- the actual command
+- a short description
+- a short "why it helps" explanation
+
+Return ONLY a JSON array:
+[
+  {{
+    "command": "the actual command",
+    "description": "one sentence what it does",
+    "why": "why this is relevant to the query"
+  }},
+  ...
+]
+"""
+
+        try:
+            with self._model_lock:
+                output = self._model(
+                    prompt,
+                    max_tokens=400,
+                    temperature=0.3,
+                )
+            text = output["choices"][0]["text"].strip()
+
+            start = text.find("[")
+            end = text.rfind("]")
+            if start != -1 and end != -1:
+                text = text[start:end+1]
+
+            suggestions = json.loads(text)
+            return suggestions[:max_results]
+        except Exception as e:
+            print(f"[Categorizer] suggest_new_commands failed: {e}")
+            return []
+
     def _heuristic_fallback(self, command: Command) -> CategorizationResult:
         """Rule-based categorization. Used when LLM fails or as quick classification."""
         cmd = command.command.lower().strip()
