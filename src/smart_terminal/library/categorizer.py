@@ -32,12 +32,30 @@ class CommandCategorizer:
         self._model = None
         self._model_lock = threading.Lock()
         self._available = False
+        self._loading = False
 
-        if model_path and Path(model_path).exists():
-            self._try_load_model(model_path)
+        # Do not load synchronously in __init__ to avoid freezing the UI.
+        # Call load_model() or load_model_async() explicitly.
 
     def is_available(self) -> bool:
         return self._available and self._model is not None
+
+    def is_loading(self) -> bool:
+        return self._loading
+
+    def load_model(self, path: Optional[str] = None) -> bool:
+        """Synchronously load the model. Should be called from a background thread."""
+        if path:
+            self.model_path = path
+
+        if not self.model_path or not Path(self.model_path).exists():
+            self._available = False
+            return False
+
+        self._loading = True
+        success = self._try_load_model(self.model_path)
+        self._loading = False
+        return success
 
     def _try_load_model(self, path: str) -> bool:
         """Attempt to load the model. Returns True on success."""

@@ -48,15 +48,17 @@ class SmartTerminalApp(QMainWindow):
         self.settings_manager = SettingsManager()
         self.command_store = CommandStore()
 
-        # LLM Categorizer
-        model_path = self.settings_manager.get_effective_llm_model_path()
-        self.categorizer = CommandCategorizer(model_path if model_path else None)
-        self._last_model_path = model_path
+        # LLM Categorizer (loaded asynchronously to avoid freezing UI)
+        self.categorizer = CommandCategorizer()
+        self._last_model_path = ""
+        self._llm_status_label = QLabel("LLM: Not loaded")
+        self._llm_status_label.setStyleSheet("color: gray; padding: 0 8px;")
+        self.statusBar().addPermanentWidget(self._llm_status_label)
 
-        if self.categorizer.is_available():
-            print(f"[App] LLM categorizer ready with model: {Path(model_path).name}")
-        else:
-            print("[App] No LLM model configured. Auto-categorization disabled.")
+        # Load model asynchronously on startup if configured
+        initial_model = self.settings_manager.get_effective_llm_model_path()
+        if initial_model:
+            self._load_llm_model_async(initial_model)
 
         self._setup_ui()
         self._setup_actions()
@@ -86,6 +88,7 @@ class SmartTerminalApp(QMainWindow):
         self.library_panel.setMaximumWidth(420)
         self.library_panel.command_insert_requested.connect(self._insert_into_active_terminal)
         self.library_panel.command_run_requested.connect(self._run_in_active_terminal)
+        self.library_panel.re_categorize_requested.connect(self._re_categorize_single)
         self.splitter.addWidget(self.library_panel)
 
         # === Right: Terminal area ===
@@ -230,24 +233,113 @@ class SmartTerminalApp(QMainWindow):
         for term in self._terminals:
             term.set_theme(new_theme)
 
-        # Reload LLM categorizer if model path changed
-        new_model_path = self.settings_manager.llm_model_path
-        if new_model_path != getattr(self, "_last_model_path", ""):
-            self.categorizer = CommandCategorizer(new_model_path if new_model_path else None)
+        # Reload LLM model asynchronously if path changed
+        new_model_path = self.settings_manager.get_effective_llm_model_path()
+        if new_model_path != self._last_model_path:
             self._last_model_path = new_model_path
-
-            if self.categorizer.is_available():
-                self.statusBar().showMessage(
-                    f"LLM model loaded: {Path(new_model_path).name}", 3000
-                )
-            else:
-                self.statusBar().showMessage(
-                    "No valid LLM model configured", 2500
-                )
+            self._update_llm_status("Loading...")
+            self._load_llm_model_async(new_model_path)
 
         self.statusBar().showMessage(
             f"Theme changed to: {new_theme.name}", 2500
         )
+
+    def _load_llm_model_async(self, model_path: str):
+        """Load the LLM model in a background thread to prevent UI freeze."""
+        from PyQt6.QtCore import QThread, pyqtSignal
+
+        class ModelLoader(QThread):
+            finished = pyqtSignal(bool, str)
+
+            def __init__(self, categorizer, path):
+                super().__init__()
+                self.categorizer = categorizer
+                self.path = path
+
+            def run(self):
+                success = self.categorizer.load_model(self.path)
+                self.finished.emit(success, self.path)
+
+        loader = ModelLoader(self.categorizer, model_path)
+        loader.finished.connect(self._on_model_loaded)
+        loader.start()
+
+        # Keep reference
+        if not hasattr(self, "_model_loaders"):
+            self._model_loaders = []
+        self._model_loaders.append(loader)
+        self._model_loaders = [l for l in self._model_loaders if l.isRunning()]
+
+    def _auto_re_categorize_uncategorized(self):
+        """Re-categorize all currently uncategorized commands using the new model."""
+        if not self.categorizer.is_available():
+            return
+
+        uncategorized = [c for c in self.command_store.get_recent(1000) if c.category == "uncategorized"]
+        if not uncategorized:
+            return
+
+        self.statusBar().showMessage(f"Re-categorizing {len(uncategorized)} commands...", 2000)
+
+        # Simple sequential background categorization
+        for cmd in uncategorized:
+            if cmd.id:
+                result = self.categorizer.categorize(cmd)
+                if result:
+                    self.command_store.update_category(
+                        cmd.id,
+                        category=result.category,
+                        subcategory=result.subcategory,
+                        tags=result.tags,
+                        description=result.reasoning
+                    )
+        self.library_panel.refresh()
+        self.statusBar().showMessage("Re-categorization complete", 2500)
+
+    def _re_categorize_single(self, command_id: int):
+        """Re-categorize one specific command from the library."""
+        if not self.categorizer.is_available():
+            QMessageBox.information(self, "LLM Not Available", "Please configure a model in Settings first.")
+            return
+
+        cmd = self.command_store.get_command(command_id)
+        if not cmd:
+            return
+
+        result = self.categorizer.categorize(cmd)
+        if result:
+            self.command_store.update_category(
+                command_id,
+                category=result.category,
+                subcategory=result.subcategory,
+                tags=result.tags,
+                description=result.reasoning
+            )
+            self.library_panel.refresh()
+            self.statusBar().showMessage("Command re-categorized", 2000)
+        else:
+            self.statusBar().showMessage("Re-categorization failed", 2000)
+
+    def _on_model_loaded(self, success: bool, path: str):
+        if success:
+            self._update_llm_status("Ready", success=True)
+            self.statusBar().showMessage(f"LLM loaded: {Path(path).name}", 3000)
+
+            # Auto re-categorize uncategorized commands
+            self._auto_re_categorize_uncategorized()
+        else:
+            self._update_llm_status("Failed", success=False)
+
+    def _update_llm_status(self, text: str, success: bool | None = None):
+        if success is True:
+            self._llm_status_label.setText(f"LLM: {text}")
+            self._llm_status_label.setStyleSheet("color: #4CAF50; padding: 0 8px;")
+        elif success is False:
+            self._llm_status_label.setText(f"LLM: {text}")
+            self._llm_status_label.setStyleSheet("color: #f44336; padding: 0 8px;")
+        else:
+            self._llm_status_label.setText(f"LLM: {text}")
+            self._llm_status_label.setStyleSheet("color: #FF9800; padding: 0 8px;")
 
     def _insert_into_active_terminal(self, text: str) -> None:
         """Insert text into the currently focused terminal (without executing)."""

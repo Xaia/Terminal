@@ -115,18 +115,23 @@ class SettingsDialog(QDialog):
         form.addRow("Model File (.gguf):", path_layout)
 
         # Download section
-        download_label = QLabel(
-            "You can download a small, fast model recommended for this app.\n"
-            "Recommended: <b>Gemma-2-2B</b> (≈1.6 GB) — excellent quality/speed balance."
-        )
+        download_label = QLabel("Recommended small models for command categorization:")
         download_label.setWordWrap(True)
 
-        self.download_btn = QPushButton("Download Recommended Model")
-        self.download_btn.clicked.connect(self._download_recommended_model)
+        self.download_gemma = QPushButton("Gemma-2-2B (≈1.7 GB) — Best balance")
+        self.download_gemma.clicked.connect(lambda: self._download_model("bartowski/gemma-2-2b-it-GGUF", "gemma-2-2b-it-Q4_K_M.gguf"))
+
+        self.download_qwen = QPushButton("Qwen2.5-3B (≈2.0 GB) — Very good at commands")
+        self.download_qwen.clicked.connect(lambda: self._download_model("bartowski/Qwen2.5-3B-Instruct-GGUF", "qwen2.5-3b-instruct-q4_k_m.gguf"))
+
+        self.download_phi = QPushButton("Phi-3.5-mini (≈2.3 GB) — Strong reasoning")
+        self.download_phi.clicked.connect(lambda: self._download_model("bartowski/Phi-3.5-mini-instruct-GGUF", "phi-3.5-mini-instruct-q4_k_m.gguf"))
 
         download_layout = QVBoxLayout()
         download_layout.addWidget(download_label)
-        download_layout.addWidget(self.download_btn)
+        download_layout.addWidget(self.download_gemma)
+        download_layout.addWidget(self.download_qwen)
+        download_layout.addWidget(self.download_phi)
 
         layout.addWidget(group)
         layout.addLayout(download_layout)
@@ -145,8 +150,8 @@ class SettingsDialog(QDialog):
             self.model_path_edit.setText(path)
             self.model_path_edit.setToolTip(path)
 
-    def _download_recommended_model(self):
-        """Download Gemma-2-2B Q4_K_M using huggingface_hub."""
+    def _download_model(self, repo_id: str, filename: str):
+        """Generic model downloader using huggingface_hub."""
         try:
             from huggingface_hub import hf_hub_download
         except ImportError:
@@ -162,10 +167,7 @@ class SettingsDialog(QDialog):
         target_dir = self.settings_manager.config_dir / "models"
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        repo_id = "bartowski/gemma-2-2b-it-GGUF"
-        filename = "gemma-2-2b-it-Q4_K_M.gguf"
-
-        progress = QProgressDialog("Downloading model...", "Cancel", 0, 0, self)
+        progress = QProgressDialog(f"Downloading {filename}...", "Cancel", 0, 0, self)
         progress.setWindowTitle("Downloading LLM Model")
         progress.setMinimumDuration(0)
         progress.show()

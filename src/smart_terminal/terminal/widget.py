@@ -40,6 +40,27 @@ class TerminalTextEdit(QTextEdit):
             text = self.textCursor().selectedText().replace('\u2029', '\n')
             QGuiApplication.clipboard().setText(text, QClipboard.Mode.Clipboard)
 
+    def contextMenuEvent(self, event):
+        """Add Paste action to the context menu."""
+        menu = self.createStandardContextMenu()
+        menu.addSeparator()
+        paste_action = menu.addAction("Paste")
+        paste_action.triggered.connect(self._paste_from_clipboard)
+        menu.exec(event.globalPos())
+
+    def _paste_from_clipboard(self):
+        clipboard = QGuiApplication.clipboard()
+        text = clipboard.text(QClipboard.Mode.Clipboard)
+        if not text:
+            text = clipboard.text(QClipboard.Mode.Selection)
+        if text:
+            # Walk up to find TerminalWidget
+            parent = self.parent()
+            while parent and not hasattr(parent, 'send_text'):
+                parent = parent.parent()
+            if parent and hasattr(parent, 'send_text'):
+                parent.send_text(text)
+
 
 @dataclass
 class TerminalTheme:

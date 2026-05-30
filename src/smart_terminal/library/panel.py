@@ -20,6 +20,7 @@ class LibraryPanel(QWidget):
     # Signals for the main app
     command_insert_requested = pyqtSignal(str)
     command_run_requested = pyqtSignal(str)
+    re_categorize_requested = pyqtSignal(int)  # command_id
 
     def __init__(self, store: CommandStore, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -182,6 +183,7 @@ class LibraryPanel(QWidget):
         fav_text = "★ Remove from favorites" if data.is_favorite else "★ Add to favorites"
         fav_action = menu.addAction(fav_text)
         menu.addSeparator()
+        re_categorize_action = menu.addAction("Re-categorize with LLM")
         edit_action = menu.addAction("Edit notes / tags...")
         hide_action = menu.addAction("Hide this command")
         delete_action = menu.addAction("Delete permanently")
@@ -200,6 +202,9 @@ class LibraryPanel(QWidget):
         elif action == fav_action:
             self.store.set_favorite(data.id, not data.is_favorite)
             self.refresh()
+        elif action == re_categorize_action:
+            if data.id is not None:
+                self.re_categorize_requested.emit(data.id)
         elif action == edit_action:
             print(f"[TODO] Open edit dialog for command #{data.id}")
         elif action == hide_action:
