@@ -26,6 +26,8 @@ from PyQt6.QtWidgets import (
 
 from smart_terminal.terminal.widget import TerminalWidget
 from smart_terminal.library.panel import LibraryPanel
+from smart_terminal.settings import SettingsManager
+from smart_terminal.ui.settings_dialog import SettingsDialog
 
 
 class SmartTerminalApp(QMainWindow):
@@ -37,6 +39,9 @@ class SmartTerminalApp(QMainWindow):
         self.resize(1400, 900)
 
         self._terminals: list[TerminalWidget] = []
+
+        # Settings
+        self.settings_manager = SettingsManager()
 
         self._setup_ui()
         self._setup_actions()
@@ -107,12 +112,18 @@ class SmartTerminalApp(QMainWindow):
         self.toggle_library_action.setChecked(True)
         self.toggle_library_action.triggered.connect(self._toggle_library)
 
+        self.settings_action = QAction("&Settings...", self)
+        self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        self.settings_action.triggered.connect(self._open_settings)
+
     def _setup_menus(self) -> None:
         menubar = self.menuBar()
 
         # File menu
         file_menu = menubar.addMenu("&File")
         file_menu.addAction(self.new_terminal_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.settings_action)
         file_menu.addSeparator()
         file_menu.addAction(self.quit_action)
 
@@ -139,7 +150,8 @@ class SmartTerminalApp(QMainWindow):
 
     def _new_terminal(self) -> None:
         """Create a new real PTY terminal tab."""
-        term = TerminalWidget(shell="/bin/bash")  # TODO: make configurable
+        theme = self.settings_manager.current_theme
+        term = TerminalWidget(shell="/bin/bash", theme=theme)
         term.title_changed.connect(self._update_tab_title)
 
         index = self.terminal_tabs.addTab(term, "Terminal")
@@ -185,6 +197,24 @@ class SmartTerminalApp(QMainWindow):
 
     def _toggle_library(self, checked: bool) -> None:
         self.library_panel.setVisible(checked)
+
+    def _open_settings(self) -> None:
+        """Open the settings dialog."""
+        dialog = SettingsDialog(self.settings_manager, self)
+        dialog.settings_changed.connect(self._apply_settings_changes)
+        dialog.exec()
+
+    def _apply_settings_changes(self) -> None:
+        """Apply settings changes (e.g. theme) to the running application."""
+        new_theme = self.settings_manager.current_theme
+
+        # Apply to all open terminals
+        for term in self._terminals:
+            term.set_theme(new_theme)
+
+        self.statusBar().showMessage(
+            f"Theme changed to: {new_theme.name}", 2500
+        )
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         # Clean up all PTY sessions
