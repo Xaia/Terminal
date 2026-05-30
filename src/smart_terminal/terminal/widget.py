@@ -189,10 +189,11 @@ class TerminalWidget(QWidget):
         try:
             self._process = PtyProcess.spawn([self.shell], dimensions=(24, 80))
 
-            # Use HistoryScreen with large history for effectively "infinite" scrollback.
-            # 20,000+ lines feels unlimited for normal use. We can trim the QTextEdit
-            # document later if memory becomes a concern with truly massive output.
-            self._screen = HistoryScreen(80, 40, history=20000)
+            # Use HistoryScreen with very large history to support long-running commands
+            # with massive output. 100,000 lines is "practically infinite" for most uses.
+            # The QTextEdit will still trim old lines when it gets extremely large to
+            # avoid using gigabytes of RAM.
+            self._screen = HistoryScreen(80, 40, history=100000)
             self._stream = Stream(self._screen)
 
             # Start background reader
@@ -347,14 +348,17 @@ class TerminalWidget(QWidget):
             if at_bottom:
                 scrollbar.setValue(scrollbar.maximum())
 
-                # Only trim old content when the user is at the bottom.
-                # This preserves scrollback for people who are reading older output.
-                MAX_LINES = 15000
+                # Trim old content only when we're at the bottom *and* the document
+                # is getting truly massive. This makes the terminal feel "infinite"
+                # for the vast majority of real-world usage (logs, builds, find, etc.).
+                MAX_LINES = 200000   # 200k lines is extremely generous
                 doc = self.text_edit.document()
                 if doc.blockCount() > MAX_LINES:
                     cursor = self.text_edit.textCursor()
                     cursor.movePosition(QTextCursor.MoveOperation.Start)
-                    for _ in range(doc.blockCount() - MAX_LINES):
+                    # Trim back to 150k lines (only when really necessary)
+                    lines_to_remove = doc.blockCount() - 150000
+                    for _ in range(max(0, lines_to_remove)):
                         cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
                         cursor.removeSelectedText()
                         cursor.deleteChar()  # remove the block separator
