@@ -17,6 +17,7 @@ import threading
 from typing import Optional
 
 from ptyprocess import PtyProcess
+from pyte import Screen, Stream
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize
 from PyQt6.QtGui import QFont, QTextCursor, QKeyEvent
 from PyQt6.QtWidgets import QPlainTextEdit, QWidget, QVBoxLayout
@@ -32,8 +33,11 @@ class TerminalWidget(QWidget):
         self.shell = shell
 
         self._process: Optional[PtyProcess] = None
+        self._screen: Optional[Screen] = None
+        self._stream: Optional[Stream] = None
         self._reader_thread: Optional[threading.Thread] = None
         self._stop_reader = threading.Event()
+        self._dirty = False
 
         self._setup_ui()
         self._start_shell()
@@ -43,7 +47,7 @@ class TerminalWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.text_edit = QPlainTextEdit()
-        self.text_edit.setReadOnly(False)   # We control input via keys
+        self.text_edit.setReadOnly(True)   # Display only - we handle all input ourselves
         self.text_edit.setFont(QFont("JetBrains Mono", 11))
         self.text_edit.setStyleSheet("""
             QPlainTextEdit {
@@ -55,21 +59,26 @@ class TerminalWidget(QWidget):
             }
         """)
         self.text_edit.setCursorWidth(2)
-        self.text_edit.setUndoRedoEnabled(False)
 
         layout.addWidget(self.text_edit)
-
-        # Capture keyboard input
-        # We use keyPressEvent instead of eventFilter for better reliability
 
     def _start_shell(self) -> None:
         try:
             self._process = PtyProcess.spawn([self.shell], dimensions=(24, 80))
 
+            # Initialize pyte terminal emulator
+            self._screen = Screen(80, 24)
+            self._stream = Stream(self._screen)
+
             # Start background reader
             self._stop_reader.clear()
             self._reader_thread = threading.Thread(target=self._read_from_pty, daemon=True)
             self._reader_thread.start()
+
+            # Periodic render of the terminal screen
+            self._render_timer = QTimer(self)
+            self._render_timer.timeout.connect(self._render_screen)
+            self._render_timer.start(33)  # ~30 FPS
 
             self.title_changed.emit(f"{os.path.basename(self.shell)}")
 
@@ -78,8 +87,9 @@ class TerminalWidget(QWidget):
             self.text_edit.appendPlainText("Make sure /bin/bash exists or change the shell in settings.")
 
     def _read_from_pty(self) -> None:
-        """Background thread: read raw output from PTY and append it."""
+        """Background thread: read from PTY and feed into pyte emulator."""
         assert self._process is not None
+        assert self._stream is not None
 
         while not self._stop_reader.is_set():
             try:
@@ -88,22 +98,38 @@ class TerminalWidget(QWidget):
                     data = self._process.read()
                     if data:
                         text = data.decode("utf-8", errors="replace")
-                        # Send to main thread for safe UI update
-                        self._append_output(text)
+                        self._stream.feed(text)
+                        self._dirty = True
             except Exception:
                 break
 
-    def _append_output(self, text: str) -> None:
-        """Append new output coming from the shell (called from background thread)."""
-        # Use QTimer to safely update UI from another thread
-        QTimer.singleShot(0, lambda: self._do_append(text))
+    def _render_screen(self) -> None:
+        """Render the current pyte screen state into the QPlainTextEdit."""
+        if not self._screen:
+            return
 
-    def _do_append(self, text: str) -> None:
-        cursor = self.text_edit.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.insertText(text)
-        self.text_edit.setTextCursor(cursor)
-        self.text_edit.ensureCursorVisible()
+        if not self._dirty:
+            return
+
+        # Build the display text from pyte's screen buffer
+        lines = list(self._screen.display)
+
+        # Simple render (we can add colors/attributes later)
+        text = "\n".join(lines).rstrip("\n")
+
+        # Only update if actually different
+        if self.text_edit.toPlainText() != text:
+            self.text_edit.setPlainText(text)
+
+            # Try to put cursor roughly where pyte thinks it is
+            cursor = self.text_edit.textCursor()
+            row = self._screen.cursor.y
+            col = self._screen.cursor.x
+            position = row * (self._screen.columns + 1) + col   # rough approximation
+            cursor.setPosition(min(position, len(text)))
+            self.text_edit.setTextCursor(cursor)
+
+        self._dirty = False
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """Handle all keyboard input and forward it to the real shell."""
@@ -167,6 +193,9 @@ class TerminalWidget(QWidget):
     def cleanup(self) -> None:
         """Terminate the PTY process cleanly."""
         self._stop_reader.set()
+
+        if hasattr(self, "_render_timer"):
+            self._render_timer.stop()
 
         if self._process:
             try:
