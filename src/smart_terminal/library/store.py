@@ -141,6 +141,49 @@ class CommandStore:
         self._conn.commit()
         return cmd
 
+    def save_or_increment(self, cmd: Command, dedup_window_minutes: int = 120) -> Command:
+        """
+        Smart save:
+        - If a very similar command was recently run in the same cwd, increment its usage instead of creating a duplicate.
+        - Otherwise insert a new row.
+        """
+        # Look for an existing recent command with same text + cwd
+        cutoff = (datetime.now() - __import__("datetime").timedelta(minutes=dedup_window_minutes)).isoformat()
+
+        cur = self._conn.execute(
+            """
+            SELECT id, times_used FROM commands
+            WHERE command = ? AND cwd = ? AND timestamp > ?
+            ORDER BY timestamp DESC
+            LIMIT 1
+            """,
+            (cmd.command, cmd.cwd, cutoff)
+        )
+        row = cur.fetchone()
+
+        if row:
+            # Found a recent duplicate → just bump usage and timestamp
+            cmd_id = row["id"]
+            self._conn.execute(
+                """
+                UPDATE commands
+                SET times_used = times_used + 1,
+                    timestamp = ?,
+                    exit_code = COALESCE(?, exit_code),
+                    duration_ms = COALESCE(?, duration_ms)
+                WHERE id = ?
+                """,
+                (datetime.now().isoformat(), cmd.exit_code, cmd.duration_ms, cmd_id)
+            )
+            self._conn.commit()
+
+            # Return updated command
+            updated = self.get_command(cmd_id)
+            return updated if updated else cmd
+        else:
+            # No recent duplicate → normal insert
+            return self.save_command(cmd)
+
     def increment_usage(self, command_id: int) -> None:
         """Increment the times_used counter."""
         self._conn.execute(
@@ -267,6 +310,12 @@ class CommandStore:
         cur = self._conn.execute("SELECT * FROM commands WHERE id = ?", (command_id,))
         row = cur.fetchone()
         return Command.from_row(row) if row else None
+
+    def delete_command(self, command_id: int) -> bool:
+        """Delete a command permanently. Returns True if something was deleted."""
+        cur = self._conn.execute("DELETE FROM commands WHERE id = ?", (command_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     # ------------------------------------------------------------------
     # Helpers

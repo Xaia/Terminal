@@ -6,7 +6,7 @@ Hover over commands to see details (cwd, exit code, notes, etc).
 """
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QMenu
+    QWidget, QVBoxLayout, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QMenu, QMessageBox
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
@@ -178,6 +178,7 @@ class LibraryPanel(QWidget):
         menu.addSeparator()
         edit_action = menu.addAction("Edit notes / tags...")
         hide_action = menu.addAction("Hide this command")
+        delete_action = menu.addAction("Delete permanently")
 
         action = menu.exec(self.tree.mapToGlobal(pos))
         if not action:
@@ -197,8 +198,19 @@ class LibraryPanel(QWidget):
             print(f"[TODO] Open edit dialog for command #{data.id}")
         elif action == hide_action:
             self.store.set_favorite(data.id, True)  # reuse for now as hidden
-            # Better: add a proper hide method later
             self.refresh()
+        elif action == delete_action:
+            if data.id is not None:
+                reply = QMessageBox.question(
+                    self,
+                    "Delete Command",
+                    f"Delete this command permanently?\n\n{data.command}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No
+                )
+                if reply == QMessageBox.StandardButton.Yes:
+                    self.store.delete_command(data.id)
+                    self.refresh()
 
     def add_command(self, command: str, category: str) -> None:
         """External hook when a command is captured."""

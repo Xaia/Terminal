@@ -382,7 +382,7 @@ class TerminalWidget(QWidget):
             # === Auto-capture logic (Phase 1) ===
             command_text = self._extract_current_input_line()
 
-            if command_text:
+            if command_text and self._should_capture_line(command_text):
                 # Basic cwd tracking for cd commands
                 if command_text.startswith("cd "):
                     new_cwd = command_text[3:].strip()
@@ -499,12 +499,10 @@ class TerminalWidget(QWidget):
                     break
             else:
                 # Fallback: try to strip common user@host patterns
-                # e.g. "xaia@Mooncake:~/code/Terminal$ "
                 if "@" in text and ":" in text:
                     colon_idx = text.rfind(":")
                     if colon_idx != -1:
                         after_colon = text[colon_idx + 1:]
-                        # Find first $ or # after the path
                         for marker in ["$ ", "# "]:
                             if marker in after_colon:
                                 idx = after_colon.rfind(marker)
@@ -514,6 +512,40 @@ class TerminalWidget(QWidget):
             return text.strip()
         except Exception:
             return ""
+
+    def _should_capture_line(self, line: str) -> bool:
+        """
+        Filter out things we almost never want to save as commands:
+        - Password prompts
+        - Yes/No confirmations
+        - Very short or noisy lines
+        """
+        if not line or len(line) < 2:
+            return False
+
+        line_lower = line.lower().strip()
+
+        # Password / passphrase prompts
+        password_patterns = [
+            "password", "passphrase", "sudo password", "[sudo] password",
+            "enter password", "authentication token"
+        ]
+        if any(p in line_lower for p in password_patterns):
+            return False
+
+        # Common interactive prompts that aren't real commands
+        if line_lower in {"y", "n", "yes", "no", "q", "quit", "exit"}:
+            return False
+
+        # Don't save lines that are just dots or progress indicators
+        if line.strip() in {".", "..", "...", "...."}:
+            return False
+
+        # Very long lines without spaces are unlikely to be normal commands
+        if len(line) > 200 and " " not in line:
+            return False
+
+        return True
 
     # ------------------------------------------------------------------
     # Public API for the Command Library

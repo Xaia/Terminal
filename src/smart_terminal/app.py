@@ -252,8 +252,8 @@ class SmartTerminalApp(QMainWindow):
         )
 
         try:
-            saved = self.command_store.save_command(cmd)
-            # Refresh the library so the new command appears
+            # Use smart deduplication: don't spam the library with the same command
+            saved = self.command_store.save_or_increment(cmd)
             self.library_panel.refresh()
             self.statusBar().showMessage(f"Captured: {command_text[:60]}", 1500)
         except Exception as e:
