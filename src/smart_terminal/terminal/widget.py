@@ -251,8 +251,13 @@ class TerminalWidget(QWidget):
         # Render full history + current screen so the user can scroll back arbitrarily far
         html_lines = []
 
-        # History comes first (older lines)
+        # History comes first (older lines).
+        # Note: pyte's HistoryScreen can contain float('nan') as sentinel values for empty slots.
+        # We must skip them.
         for line in self._screen.history:
+            if isinstance(line, float):   # pyte internal sentinel (nan)
+                continue
+
             line_html = []
             current_style = None
             run_text = []
