@@ -17,9 +17,8 @@ import threading
 from typing import Optional
 
 from ptyprocess import PtyProcess
-from pyte import Screen, Stream
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont, QTextCursor, QKeyEvent, QTextCharFormat, QColor
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize
+from PyQt6.QtGui import QFont, QTextCursor, QKeyEvent
 from PyQt6.QtWidgets import QPlainTextEdit, QWidget, QVBoxLayout
 
 
@@ -33,8 +32,6 @@ class TerminalWidget(QWidget):
         self.shell = shell
 
         self._process: Optional[PtyProcess] = None
-        self._screen: Optional[Screen] = None
-        self._stream: Optional[Stream] = None
         self._reader_thread: Optional[threading.Thread] = None
         self._stop_reader = threading.Event()
 
@@ -46,7 +43,7 @@ class TerminalWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.text_edit = QPlainTextEdit()
-        self.text_edit.setReadOnly(True)
+        self.text_edit.setReadOnly(False)   # We control input via keys
         self.text_edit.setFont(QFont("JetBrains Mono", 11))
         self.text_edit.setStyleSheet("""
             QPlainTextEdit {
@@ -54,33 +51,25 @@ class TerminalWidget(QWidget):
                 color: #d4d4d4;
                 border: none;
                 padding: 4px;
+                selection-background-color: #264f78;
             }
         """)
-        # Make it feel more terminal-like
         self.text_edit.setCursorWidth(2)
+        self.text_edit.setUndoRedoEnabled(False)
 
         layout.addWidget(self.text_edit)
 
         # Capture keyboard input
-        self.text_edit.installEventFilter(self)
+        # We use keyPressEvent instead of eventFilter for better reliability
 
     def _start_shell(self) -> None:
         try:
             self._process = PtyProcess.spawn([self.shell], dimensions=(24, 80))
 
-            # Set up pyte screen (rows, cols)
-            self._screen = Screen(80, 24)
-            self._stream = Stream(self._screen)
-
             # Start background reader
             self._stop_reader.clear()
             self._reader_thread = threading.Thread(target=self._read_from_pty, daemon=True)
             self._reader_thread.start()
-
-            # Periodic UI refresh
-            self._refresh_timer = QTimer(self)
-            self._refresh_timer.timeout.connect(self._render_screen)
-            self._refresh_timer.start(50)  # 20 FPS is plenty for terminal
 
             self.title_changed.emit(f"{os.path.basename(self.shell)}")
 
@@ -89,90 +78,95 @@ class TerminalWidget(QWidget):
             self.text_edit.appendPlainText("Make sure /bin/bash exists or change the shell in settings.")
 
     def _read_from_pty(self) -> None:
-        """Background thread: read bytes from the PTY and feed to pyte."""
+        """Background thread: read raw output from PTY and append it."""
         assert self._process is not None
-        assert self._stream is not None
 
         while not self._stop_reader.is_set():
             try:
-                # Wait for data with timeout so we can exit cleanly
                 rlist, _, _ = select.select([self._process.fd], [], [], 0.1)
                 if rlist:
                     data = self._process.read()
                     if data:
-                        self._stream.feed(data.decode("utf-8", errors="replace"))
+                        text = data.decode("utf-8", errors="replace")
+                        # Send to main thread for safe UI update
+                        self._append_output(text)
             except Exception:
                 break
 
-    def _render_screen(self) -> None:
-        """Render the current pyte screen into the QPlainTextEdit."""
-        if not self._screen:
+    def _append_output(self, text: str) -> None:
+        """Append new output coming from the shell (called from background thread)."""
+        # Use QTimer to safely update UI from another thread
+        QTimer.singleShot(0, lambda: self._do_append(text))
+
+    def _do_append(self, text: str) -> None:
+        cursor = self.text_edit.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(text)
+        self.text_edit.setTextCursor(cursor)
+        self.text_edit.ensureCursorVisible()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Handle all keyboard input and forward it to the real shell."""
+        if not self._process:
+            super().keyPressEvent(event)
             return
 
-        lines = []
-        for row in self._screen.display:
-            lines.append(row)
-
-        # Simple rendering (we can improve with colors/attributes later)
-        text = "\n".join(lines).rstrip()
-
-        # Only update if changed (crude but effective)
-        current = self.text_edit.toPlainText()
-        if current != text:
-            # Preserve scroll position roughly
-            scrollbar = self.text_edit.verticalScrollBar()
-            at_bottom = scrollbar.value() == scrollbar.maximum()
-
-            cursor = self.text_edit.textCursor()
-            cursor.select(QTextCursor.SelectionType.Document)
-            cursor.insertText(text)
-
-            if at_bottom:
-                self.text_edit.moveCursor(QTextCursor.MoveOperation.End)
-
-    def eventFilter(self, obj, event):  # type: ignore[override]
-        if obj is self.text_edit and event.type() == QKeyEvent.Type.KeyPress:
-            self._handle_key_event(event)
-            return True
-        return super().eventFilter(obj, event)
-
-    def _handle_key_event(self, event: QKeyEvent) -> None:
-        """Send keystrokes to the real shell via PTY."""
-        if not self._process or self._process.terminate:
-            return
-
-        text = event.text()
         key = event.key()
+        text = event.text()
 
+        # Handle special keys first
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._process.write(b"\r")
+            return
+        elif key == Qt.Key.Key_Backspace:
+            self._process.write(b"\x7f")
+            return
+        elif key == Qt.Key.Key_Tab:
+            self._process.write(b"\t")
+            return
+        elif key == Qt.Key.Key_Up:
+            self._process.write(b"\x1b[A")
+            return
+        elif key == Qt.Key.Key_Down:
+            self._process.write(b"\x1b[B")
+            return
+        elif key == Qt.Key.Key_Left:
+            self._process.write(b"\x1b[D")
+            return
+        elif key == Qt.Key.Key_Right:
+            self._process.write(b"\x1b[C")
+            return
+        elif key == Qt.Key.Key_Delete:
+            self._process.write(b"\x1b[3~")
+            return
+        elif key == Qt.Key.Key_Home:
+            self._process.write(b"\x1b[H")
+            return
+        elif key == Qt.Key.Key_End:
+            self._process.write(b"\x1b[F")
+            return
+        elif key == Qt.Key.Key_Escape:
+            self._process.write(b"\x1b")
+            return
+
+        # Handle Ctrl + letter combinations
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if Qt.Key.Key_A <= key <= Qt.Key.Key_Z:
+                ctrl_char = bytes([ord('a') + (key - Qt.Key.Key_A)])
+                self._process.write(ctrl_char)
+                return
+
+        # Normal printable text
         if text:
-            # Normal printable characters
             self._process.write(text.encode("utf-8"))
-        else:
-            # Special keys
-            if key == Qt.Key.Key_Return or key == Qt.Key.Key_Enter:
-                self._process.write(b"\r")
-            elif key == Qt.Key.Key_Backspace:
-                self._process.write(b"\x7f")
-            elif key == Qt.Key.Key_Tab:
-                self._process.write(b"\t")
-            elif key == Qt.Key.Key_Up:
-                self._process.write(b"\x1b[A")
-            elif key == Qt.Key.Key_Down:
-                self._process.write(b"\x1b[B")
-            elif key == Qt.Key.Key_Right:
-                self._process.write(b"\x1b[C")
-            elif key == Qt.Key.Key_Left:
-                self._process.write(b"\x1b[D")
-            elif key == Qt.Key.Key_Escape:
-                self._process.write(b"\x1b")
-            # Add more as needed (PageUp, Home, etc.)
+            return
+
+        # Fallback
+        super().keyPressEvent(event)
 
     def cleanup(self) -> None:
         """Terminate the PTY process cleanly."""
         self._stop_reader.set()
-
-        if self._refresh_timer:
-            self._refresh_timer.stop()
 
         if self._process:
             try:

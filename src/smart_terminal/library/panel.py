@@ -50,8 +50,8 @@ class LibraryPanel(QWidget):
 
         layout.addWidget(self.group_list, stretch=1)
 
-        hint = QLabel("Commands will appear here automatically.\nLLM grouping coming soon.")
-        hint.setStyleSheet("color: gray; font-size: 11px;")
+        hint = QLabel("This is currently placeholder data.\nReal auto-saving + LLM grouping coming next.")
+        hint.setStyleSheet("color: #888; font-size: 11px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
