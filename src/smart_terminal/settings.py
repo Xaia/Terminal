@@ -57,6 +57,9 @@ class TerminalSettings:
     # Appearance
     theme_name: str = "Dark"
 
+    # AI / LLM
+    llm_model_path: str = ""   # Path to a .gguf file for command categorization
+
     # Future sections (placeholders for now)
     # shortcuts: dict[str, str] = field(default_factory=dict)
     # behavior: dict[str, Any] = field(default_factory=dict)
@@ -125,6 +128,35 @@ class SettingsManager:
         if theme_name in AVAILABLE_THEMES:
             self.settings.theme_name = theme_name
             self.save()
+
+    # --- LLM / AI helpers ---
+
+    @property
+    def llm_model_path(self) -> str:
+        return self.settings.llm_model_path or ""
+
+    def set_llm_model_path(self, path: str) -> None:
+        """Set the path to the LLM model and save."""
+        self.settings.llm_model_path = path or ""
+        self.save()
+
+    def get_effective_llm_model_path(self) -> str:
+        """Returns the configured model path, or falls back to common locations."""
+        path = self.llm_model_path
+        if path and Path(path).exists():
+            return path
+
+        # Fallback search
+        candidates = [
+            self.config_dir / "models" / "gemma-2-2b-it.Q4_K_M.gguf",
+            self.config_dir / "models" / "phi-3.5-mini-instruct.Q4_K_M.gguf",
+            self.config_dir / "models" / "qwen2.5-3b-instruct.Q4_K_M.gguf",
+        ]
+        for candidate in candidates:
+            if candidate.exists():
+                return str(candidate)
+
+        return ""
 
     # Future-friendly placeholders
     def get_setting(self, key: str, default: Any = None) -> Any:

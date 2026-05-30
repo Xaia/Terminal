@@ -9,6 +9,8 @@ This is "Konsole on steroids":
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
@@ -46,16 +48,15 @@ class SmartTerminalApp(QMainWindow):
         self.settings_manager = SettingsManager()
         self.command_store = CommandStore()
 
-        # LLM Categorizer (lazy - only loads if model is found)
-        possible_model_paths = [
-            Path.home() / ".config" / "smart-terminal" / "models" / "gemma-2-2b-it.Q4_K_M.gguf",
-            Path.home() / ".config" / "smart-terminal" / "models" / "phi-3.5-mini-instruct.Q4_K_M.gguf",
-        ]
-        model_path = next((p for p in possible_model_paths if p.exists()), None)
-        self.categorizer = CommandCategorizer(str(model_path) if model_path else None)
+        # LLM Categorizer
+        model_path = self.settings_manager.get_effective_llm_model_path()
+        self.categorizer = CommandCategorizer(model_path if model_path else None)
+        self._last_model_path = model_path
 
-        if not self.categorizer.is_available():
-            print("[App] No LLM model found. Commands will not be auto-categorized yet.")
+        if self.categorizer.is_available():
+            print(f"[App] LLM categorizer ready with model: {Path(model_path).name}")
+        else:
+            print("[App] No LLM model configured. Auto-categorization disabled.")
 
         self._setup_ui()
         self._setup_actions()
@@ -222,12 +223,27 @@ class SmartTerminalApp(QMainWindow):
         dialog.exec()
 
     def _apply_settings_changes(self) -> None:
-        """Apply settings changes (e.g. theme) to the running application."""
+        """Apply settings changes (theme + LLM model) to the running application."""
         new_theme = self.settings_manager.current_theme
 
-        # Apply to all open terminals
+        # Apply theme to all open terminals
         for term in self._terminals:
             term.set_theme(new_theme)
+
+        # Reload LLM categorizer if model path changed
+        new_model_path = self.settings_manager.llm_model_path
+        if new_model_path != getattr(self, "_last_model_path", ""):
+            self.categorizer = CommandCategorizer(new_model_path if new_model_path else None)
+            self._last_model_path = new_model_path
+
+            if self.categorizer.is_available():
+                self.statusBar().showMessage(
+                    f"LLM model loaded: {Path(new_model_path).name}", 3000
+                )
+            else:
+                self.statusBar().showMessage(
+                    "No valid LLM model configured", 2500
+                )
 
         self.statusBar().showMessage(
             f"Theme changed to: {new_theme.name}", 2500
