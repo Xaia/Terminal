@@ -382,11 +382,32 @@ class SmartTerminalApp(QMainWindow):
             self.statusBar().showMessage(f"Inserted: {text[:50]}", 2000)
 
     def _run_in_active_terminal(self, command: str) -> None:
-        """Run a command in the active terminal."""
+        """Run a command in the active terminal.
+        Also persist the command to the library so it gets categorized.
+        """
         current = self.terminal_tabs.currentWidget()
-        if isinstance(current, TerminalWidget):
-            current.run_command(command)
-            current.setFocus()
+        if not isinstance(current, TerminalWidget):
+            return
+
+        cwd = getattr(current, 'current_cwd', '~')
+        current.run_command(command)
+        current.setFocus()
+
+        # Persist the executed command so it lands in the library with proper categorization
+        from smart_terminal.library.models import Command
+        cmd = Command(command=command, cwd=cwd)
+
+        try:
+            saved = self.command_store.save_or_increment(cmd)
+            self.library_panel.refresh()
+
+            # Trigger categorization in background if we have an LLM
+            if saved and saved.category == "uncategorized" and self.categorizer.is_available():
+                self._categorize_in_background(saved.id)
+
+            self.statusBar().showMessage(f"Ran & captured: {command[:50]}", 2000)
+        except Exception as e:
+            print(f"[Library Run] Failed to persist command: {e}")
             self.statusBar().showMessage(f"Ran: {command[:50]}", 2000)
 
     def _on_command_submitted(self, command_text: str, cwd: str) -> None:

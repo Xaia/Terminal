@@ -50,6 +50,11 @@ class LibraryPanel(QWidget):
         self.refresh_btn.clicked.connect(self._on_refresh_clicked)
         header_layout.addWidget(self.refresh_btn)
 
+        self.recat_all_btn = QPushButton("Re-categorize All")
+        self.recat_all_btn.setToolTip("Force LLM re-categorization on all commands (can take time)")
+        self.recat_all_btn.clicked.connect(self._on_recat_all_clicked)
+        header_layout.addWidget(self.recat_all_btn)
+
         layout.addLayout(header_layout)
 
         self.search_box = QLineEdit()
@@ -493,8 +498,11 @@ class LibraryPanel(QWidget):
 
     def _on_refresh_clicked(self):
         """Ask the main app to re-categorize uncategorized commands."""
-        # We emit a signal so the main app can handle it with the categorizer
         self.re_categorize_all_requested.emit()
+
+    def _on_recat_all_clicked(self):
+        """Trigger bulk re-categorization of everything (with confirmation in the app layer)."""
+        self.re_categorize_all_requested.emit()  # For now reuse the same signal; app can decide behavior
 
     # New signal for bulk re-categorization
     re_categorize_all_requested = pyqtSignal()
