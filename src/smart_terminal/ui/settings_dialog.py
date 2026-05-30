@@ -72,7 +72,6 @@ class ModelDownloadWorker(QThread):
                     repo_id=self.repo_id,
                     filename=self.filename,
                     local_dir=self.local_dir,
-                    local_dir_use_symlinks=False,
                 )
                 if not self._cancelled:
                     self.progress.emit(100)

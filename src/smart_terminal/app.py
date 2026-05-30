@@ -237,7 +237,10 @@ class SmartTerminalApp(QMainWindow):
         new_model_path = self.settings_manager.get_effective_llm_model_path()
         if new_model_path != self._last_model_path:
             self._last_model_path = new_model_path
-            self._update_llm_status("Loading...")
+            try:
+                self._update_llm_status("Loading...")
+            except RuntimeError:
+                pass  # Label may have been deleted
             self._load_llm_model_async(new_model_path)
 
         self.statusBar().showMessage(
@@ -321,25 +324,34 @@ class SmartTerminalApp(QMainWindow):
             self.statusBar().showMessage("Re-categorization failed", 2000)
 
     def _on_model_loaded(self, success: bool, path: str):
-        if success:
-            self._update_llm_status("Ready", success=True)
-            self.statusBar().showMessage(f"LLM loaded: {Path(path).name}", 3000)
+        try:
+            if success:
+                self._update_llm_status("Ready", success=True)
+                self.statusBar().showMessage(f"LLM loaded: {Path(path).name}", 3000)
 
-            # Auto re-categorize uncategorized commands
-            self._auto_re_categorize_uncategorized()
-        else:
-            self._update_llm_status("Failed", success=False)
+                # Auto re-categorize uncategorized commands
+                self._auto_re_categorize_uncategorized()
+            else:
+                self._update_llm_status("Failed", success=False)
+        except RuntimeError:
+            # UI objects may have been deleted
+            pass
 
     def _update_llm_status(self, text: str, success: bool | None = None):
-        if success is True:
+        try:
+            if self._llm_status_label is None:
+                return
+            # Safe access in case the label was deleted during shutdown
             self._llm_status_label.setText(f"LLM: {text}")
-            self._llm_status_label.setStyleSheet("color: #4CAF50; padding: 0 8px;")
-        elif success is False:
-            self._llm_status_label.setText(f"LLM: {text}")
-            self._llm_status_label.setStyleSheet("color: #f44336; padding: 0 8px;")
-        else:
-            self._llm_status_label.setText(f"LLM: {text}")
-            self._llm_status_label.setStyleSheet("color: #FF9800; padding: 0 8px;")
+            if success is True:
+                self._llm_status_label.setStyleSheet("color: #4CAF50; padding: 0 8px;")
+            elif success is False:
+                self._llm_status_label.setStyleSheet("color: #f44336; padding: 0 8px;")
+            else:
+                self._llm_status_label.setStyleSheet("color: #FF9800; padding: 0 8px;")
+        except RuntimeError:
+            # The QLabel C++ object has been deleted (e.g. during app shutdown)
+            pass
 
     def _insert_into_active_terminal(self, text: str) -> None:
         """Insert text into the currently focused terminal (without executing)."""
