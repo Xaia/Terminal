@@ -100,6 +100,27 @@ class SettingsDialog(QDialog):
         self.resize(520, 420)
         self.settings_manager = settings_manager
 
+        # Consistent modern dark styling
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1e1e; color: #cccccc; }
+            QTabWidget::pane { border: 1px solid #2d2d30; }
+            QTabBar::tab {
+                background: #252526; color: #aaaaaa; padding: 6px 14px;
+            }
+            QTabBar::tab:selected {
+                background: #1e1e1e; color: white; border-bottom: 2px solid #4a9eff;
+            }
+            QGroupBox { border: 1px solid #333; margin-top: 10px; padding-top: 8px; }
+            QGroupBox::title { color: #4a9eff; }
+            QPushButton {
+                background: #2d2d30; border: 1px solid #3c3c3c; padding: 5px 11px; border-radius: 4px;
+            }
+            QPushButton:hover { background: #353538; }
+            QLineEdit, QComboBox {
+                background: #2d2d30; border: 1px solid #3c3c3c; padding: 4px 8px; border-radius: 3px; color: #e0e0e0;
+            }
+        """)
+
         self._setup_ui()
         self._load_current_values()
 

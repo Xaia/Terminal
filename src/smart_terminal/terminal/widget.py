@@ -172,8 +172,8 @@ class TerminalWidget(QWidget):
             Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
 
-        # Terminal-like scrolling behavior
-        self.text_edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # Terminal-like scrolling behavior — only show scrollbar when actually needed
+        self.text_edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.text_edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         layout.addWidget(self.text_edit)
@@ -207,6 +207,9 @@ class TerminalWidget(QWidget):
             self._render_timer = QTimer(self)
             self._render_timer.timeout.connect(self._render_screen)
             self._render_timer.start(42)  # ~24 FPS is plenty for a terminal
+
+            # Track first render so we can start with view at top instead of forced bottom
+            self._first_render = True
 
             self.title_changed.emit(f"{os.path.basename(self.shell)}")
 
@@ -272,7 +275,12 @@ class TerminalWidget(QWidget):
             self.text_edit.setHtml(full)
             self._last_html = full
 
-            if was_at_bottom:
+            if self._first_render:
+                # On very first render of a fresh terminal, start at the top
+                # instead of forcing the view all the way to the bottom.
+                scrollbar.setValue(0)
+                self._first_render = False
+            elif was_at_bottom:
                 scrollbar.setValue(scrollbar.maximum())
 
     def _render_pyte_line(self, line_obj) -> str:

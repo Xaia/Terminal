@@ -37,51 +37,58 @@ class LibraryPanel(QWidget):
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
 
-        title = QLabel("📚 Command Library")
-        title.setStyleSheet("font-weight: bold; font-size: 13px; color: #569cd6;")
-
+        # Clean minimal header
         header_layout = QHBoxLayout()
-        header_layout.addWidget(title)
+        header_layout.setSpacing(6)
+
+        title = QLabel("Command Library")
+        title.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #4a9eff;")
 
         self.refresh_btn = QPushButton("⟳")
-        self.refresh_btn.setFixedWidth(28)
-        self.refresh_btn.setToolTip("Re-categorize uncategorized commands using LLM")
+        self.refresh_btn.setFixedSize(26, 26)
+        self.refresh_btn.setToolTip("Refresh / re-categorize with LLM")
+        self.refresh_btn.setObjectName("small")
         self.refresh_btn.clicked.connect(self._on_refresh_clicked)
-        header_layout.addWidget(self.refresh_btn)
 
         self.recat_all_btn = QPushButton("Re-categorize All")
-        self.recat_all_btn.setToolTip("Force LLM re-categorization on all commands (can take time)")
+        self.recat_all_btn.setToolTip("Force full LLM re-categorization")
+        self.recat_all_btn.setObjectName("small")
         self.recat_all_btn.clicked.connect(self._on_recat_all_clicked)
+
+        header_layout.addWidget(title)
+        header_layout.addStretch()
+        header_layout.addWidget(self.refresh_btn)
         header_layout.addWidget(self.recat_all_btn)
 
         layout.addLayout(header_layout)
 
         self.search_box = QLineEdit()
-        self.search_box.setPlaceholderText("Search commands... (or type naturally, e.g. 'nvidia drivers')")
+        self.search_box.setPlaceholderText("Search or describe what you want (e.g. nvidia drivers)")
         self.search_box.textChanged.connect(self._on_search_changed)
         layout.addWidget(self.search_box)
 
-        # Back button (only visible in search mode)
-        self.back_btn = QPushButton("← Back to Library")
+        # Back button (search mode)
+        self.back_btn = QPushButton("← Back to full library")
         self.back_btn.setVisible(False)
         self.back_btn.clicked.connect(self.show_library_view)
         layout.addWidget(self.back_btn)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
-        self.tree.setAlternatingRowColors(True)
+        self.tree.setAlternatingRowColors(False)  # Cleaner with the new dark theme
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.tree.setToolTipDuration(8000)
+        self.tree.setIndentation(12)
 
         layout.addWidget(self.tree, stretch=1)
 
-        self.status_label = QLabel("Loading...")
-        self.status_label.setStyleSheet("color: #888; font-size: 11px;")
+        self.status_label = QLabel("")
+        self.status_label.setStyleSheet("color: #777; font-size: 10.5px;")
         layout.addWidget(self.status_label)
 
     def refresh(self) -> None:

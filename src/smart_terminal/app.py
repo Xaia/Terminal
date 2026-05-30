@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtCore import Qt, QSize, QEvent, QPoint
+from PyQt6.QtGui import QCursor
+from PyQt6.QtWidgets import QToolButton  # for future icon-only tweaks if needed
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QMainWindow,
@@ -20,10 +22,10 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QSplitter,
     QTabWidget,
-    QToolBar,
-    QStatusBar,
     QLabel,
     QMessageBox,
+    QPushButton,
+    QMenu,
 )
 
 from smart_terminal.terminal.widget import TerminalWidget
@@ -34,6 +36,166 @@ from smart_terminal.settings import SettingsManager
 from smart_terminal.ui.settings_dialog import SettingsDialog
 
 
+class TitleBar(QWidget):
+    """Minimal custom title bar for the borderless window. Handles dragging."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._parent = parent
+        self.setFixedHeight(32)
+        self.setObjectName("titleBar")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(4)
+
+        # 3-dot menu button (replaces traditional menu bar)
+        self.menu_btn = QPushButton("⋮")
+        self.menu_btn.setFixedSize(28, 24)
+        self.menu_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                font-size: 16px;
+                color: #888;
+                padding: 0;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background: #2a2a2a;
+                color: #ccc;
+            }
+        """)
+        self.menu_btn.clicked.connect(self._show_menu)
+        layout.addWidget(self.menu_btn)
+
+        # App title - very minimal
+        self.title_label = QLabel("Smart Terminal")
+        self.title_label.setStyleSheet("font-size: 12px; font-weight: 500; color: #aaaaaa; padding-left: 6px;")
+        layout.addWidget(self.title_label)
+
+        layout.addStretch()
+
+        # Window controls - flat modern style
+        btn_style = """
+            QPushButton {
+                background: transparent;
+                border: none;
+                font-size: 13px;
+                color: #888;
+                padding: 2px 8px;
+                border-radius: 3px;
+            }
+            QPushButton:hover {
+                background: #2a2a2a;
+                color: #cccccc;
+            }
+            QPushButton#closeBtn:hover {
+                background: #c42b1c;
+                color: white;
+            }
+        """
+
+        self.min_btn = QPushButton("–")
+        self.min_btn.setFixedSize(32, 24)
+        self.min_btn.clicked.connect(self._minimize)
+
+        self.max_btn = QPushButton("□")
+        self.max_btn.setFixedSize(32, 24)
+        self.max_btn.clicked.connect(self._toggle_maximize)
+
+        self.close_btn = QPushButton("✕")
+        self.close_btn.setFixedSize(32, 24)
+        self.close_btn.setObjectName("closeBtn")
+        self.close_btn.clicked.connect(self._close)
+
+        for btn in (self.min_btn, self.max_btn, self.close_btn):
+            btn.setStyleSheet(btn_style)
+
+        layout.addWidget(self.min_btn)
+        layout.addWidget(self.max_btn)
+        layout.addWidget(self.close_btn)
+
+        # Dragging support
+        self._drag_position = None
+
+        # Make clicking the title text also allow dragging
+        self.title_label.installEventFilter(self)
+        self.setMouseTracking(True)
+
+    def eventFilter(self, obj, event):
+        if obj is self.title_label:
+            if event.type() == QEvent.Type.MouseButtonPress:
+                self.mousePressEvent(event)
+                return True
+            elif event.type() == QEvent.Type.MouseMove:
+                self.mouseMoveEvent(event)
+                return True
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                self.mouseReleaseEvent(event)
+                return True
+        return super().eventFilter(obj, event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_position = event.globalPosition().toPoint() - self._parent.pos()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._drag_position is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self._parent.move(event.globalPosition().toPoint() - self._drag_position)
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._drag_position = None
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._toggle_maximize()
+
+    def _minimize(self):
+        self._parent.showMinimized()
+
+    def _toggle_maximize(self):
+        if self._parent.isMaximized():
+            self._parent.showNormal()
+            self.max_btn.setText("□")
+        else:
+            self._parent.showMaximized()
+            self.max_btn.setText("❐")
+
+    def _close(self):
+        self._parent.close()
+
+    def _show_menu(self):
+        """Show the 3-dot context menu (replaces the old menu bar)."""
+        menu = QMenu(self)
+
+        # Rebuild menu from actions stored on the parent app
+        if hasattr(self._parent, 'new_terminal_action'):
+            menu.addAction(self._parent.new_terminal_action)
+        if hasattr(self._parent, 'close_terminal_action'):
+            menu.addAction(self._parent.close_terminal_action)
+
+        menu.addSeparator()
+
+        if hasattr(self._parent, 'toggle_library_action'):
+            menu.addAction(self._parent.toggle_library_action)
+
+        menu.addSeparator()
+
+        if hasattr(self._parent, 'settings_action'):
+            menu.addAction(self._parent.settings_action)
+
+        menu.addSeparator()
+
+        if hasattr(self._parent, 'quit_action'):
+            menu.addAction(self._parent.quit_action)
+
+        # Show menu below the button
+        menu.exec(self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft()))
+
+
 class SmartTerminalApp(QMainWindow):
     """The main Konsole-like window with smart library + real terminals."""
 
@@ -41,6 +203,15 @@ class SmartTerminalApp(QMainWindow):
         super().__init__()
         self.setWindowTitle("Smart Terminal")
         self.resize(1400, 900)
+
+        # Borderless modern look with rounded corners
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+        # Frameless resize support
+        self._resize_margin = 8
+        self._resize_direction = None
+        self._drag_position = None
 
         self._terminals: list[TerminalWidget] = []
 
@@ -51,42 +222,47 @@ class SmartTerminalApp(QMainWindow):
         # LLM Categorizer (loaded asynchronously to avoid freezing UI)
         self.categorizer = CommandCategorizer()
         self._last_model_path = ""
-        self._llm_status_label = QLabel("LLM: Not loaded")
-        self._llm_status_label.setStyleSheet("color: gray; padding: 0 8px;")
-        self.statusBar().addPermanentWidget(self._llm_status_label)
 
         # Load model asynchronously on startup if configured
         initial_model = self.settings_manager.get_effective_llm_model_path()
         if initial_model:
             self._load_llm_model_async(initial_model)
-        else:
-            self._llm_status_label.setText("LLM: No model")
-            self._llm_status_label.setStyleSheet("color: #FF9800; padding: 0 8px;")
-            self._llm_status_label.setToolTip(
-                "Open Settings (Ctrl+,) → AI / LLM tab to download a small model"
-            )
 
         self._setup_ui()
         self._setup_actions()
-        self._setup_menus()
-        self._setup_toolbar()
+
+        # Apply modern minimal dark theme (the big UI improvement)
+        self._apply_modern_dark_theme()
 
         # Start with one terminal tab
         self._new_terminal()
 
-        self.statusBar().showMessage("Ready — Konsole on steroids")
-
     def _setup_ui(self) -> None:
-        central = QWidget()
-        self.setCentralWidget(central)
+        # Main container with rounded corners (for borderless window)
+        container = QWidget()
+        container.setObjectName("mainContainer")
+        self.setCentralWidget(container)
 
-        main_layout = QHBoxLayout(central)
+        # Vertical layout inside the rounded container
+        outer_layout = QVBoxLayout(container)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        # Borderless title bar (modern minimal)
+        self.title_bar = TitleBar(self)
+        outer_layout.addWidget(self.title_bar)
+
+        # Horizontal content area (library + terminals)
+        content_widget = QWidget()
+        main_layout = QHBoxLayout(content_widget)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
         # Main horizontal splitter: Library | Terminals
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         main_layout.addWidget(self.splitter)
+
+        outer_layout.addWidget(content_widget)
 
         # === Left: Command Library (smart grouping) ===
         self.library_panel = LibraryPanel(self.command_store, categorizer=self.categorizer)
@@ -112,13 +288,35 @@ class SmartTerminalApp(QMainWindow):
         self.terminal_tabs.tabCloseRequested.connect(self._close_terminal_tab)
         self.terminal_tabs.currentChanged.connect(self._on_tab_changed)
 
+        # "+" button next to tabs (replaces the old New Terminal toolbar button)
+        self.new_tab_btn = QPushButton("+")
+        self.new_tab_btn.setFixedSize(28, 22)
+        self.new_tab_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: 1px solid #3c3c3c;
+                color: #aaaaaa;
+                font-size: 16px;
+                font-weight: 300;
+                border-radius: 4px;
+                margin-right: 4px;
+            }
+            QPushButton:hover {
+                background: #2a2a2a;
+                color: #ffffff;
+                border-color: #4a9eff;
+            }
+        """)
+        self.new_tab_btn.clicked.connect(self._new_terminal)
+        self.terminal_tabs.setCornerWidget(self.new_tab_btn, Qt.Corner.TopRightCorner)
+
         terminal_layout.addWidget(self.terminal_tabs)
 
         self.splitter.addWidget(terminal_container)
         self.splitter.setStretchFactor(1, 3)  # Give terminals more space
 
-        # Status bar
-        self.setStatusBar(QStatusBar())
+        # No bottom status bar in the minimal design
+        self.setStatusBar(None)
 
     def _setup_actions(self) -> None:
         self.new_terminal_action = QAction("&New Terminal", self)
@@ -145,37 +343,19 @@ class SmartTerminalApp(QMainWindow):
         self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
         self.settings_action.triggered.connect(self._open_settings)
 
-    def _setup_menus(self) -> None:
-        menubar = self.menuBar()
-
-        # File menu
-        file_menu = menubar.addMenu("&File")
-        file_menu.addAction(self.new_terminal_action)
-        file_menu.addSeparator()
-        file_menu.addAction(self.settings_action)
-        file_menu.addSeparator()
-        file_menu.addAction(self.quit_action)
-
-        # Terminal menu
-        term_menu = menubar.addMenu("&Terminal")
-        term_menu.addAction(self.new_terminal_action)
-        term_menu.addAction(self.close_terminal_action)
-
-        # View menu
-        view_menu = menubar.addMenu("&View")
-        view_menu.addAction(self.toggle_library_action)
-
-    def _setup_toolbar(self) -> None:
-        toolbar = QToolBar("Main Toolbar")
-        toolbar.setIconSize(QSize(18, 18))
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
-
-        toolbar.addAction(self.new_terminal_action)
-        toolbar.addSeparator()
-
-        # Placeholder for future actions (settings, search, etc.)
-        toolbar.addWidget(QLabel("  Smart Terminal"))
+    def _show_status(self, message: str, timeout: int = 2000):
+        """Safe way to show temporary messages.
+        Does nothing (or prints) when the bottom status bar has been removed.
+        """
+        try:
+            sb = self.statusBar()
+            if sb:
+                sb.showMessage(message, timeout)
+            else:
+                # Minimal design: no bottom bar, so we just print
+                print(f"[Smart Terminal] {message}")
+        except Exception:
+            pass
 
     def _new_terminal(self) -> None:
         """Create a new real PTY terminal tab."""
@@ -191,10 +371,8 @@ class SmartTerminalApp(QMainWindow):
         # Give the terminal focus immediately
         term.setFocus()
 
-        # Update status
-        self.statusBar().showMessage(
-            f"New terminal started (tab {index + 1})", 2000
-        )
+        # Update status (safe, no bottom bar in minimal mode)
+        self._show_status(f"New terminal started (tab {index + 1})", 2000)
 
     def _close_terminal_tab(self, index: int) -> None:
         if index < 0 or index >= self.terminal_tabs.count():
@@ -252,9 +430,7 @@ class SmartTerminalApp(QMainWindow):
                 pass  # Label may have been deleted
             self._load_llm_model_async(new_model_path)
 
-        self.statusBar().showMessage(
-            f"Theme changed to: {new_theme.name}", 2500
-        )
+        self._show_status(f"Theme changed to: {new_theme.name}", 2500)
 
     def _load_llm_model_async(self, model_path: str):
         """Load the LLM model in a background thread to prevent UI freeze."""
@@ -291,7 +467,7 @@ class SmartTerminalApp(QMainWindow):
         if not uncategorized:
             return
 
-        self.statusBar().showMessage(f"Re-categorizing {len(uncategorized)} commands...", 2000)
+        self._show_status(f"Re-categorizing {len(uncategorized)} commands...", 2000)
 
         # Simple sequential background categorization
         for cmd in uncategorized:
@@ -306,7 +482,7 @@ class SmartTerminalApp(QMainWindow):
                         description=result.reasoning
                     )
         self.library_panel.refresh()
-        self.statusBar().showMessage("Re-categorization complete", 2500)
+        self._show_status("Re-categorization complete", 2500)
 
     def _ensure_llm_package_available(self) -> bool:
         """Check if llama-cpp-python is importable."""
@@ -341,9 +517,9 @@ class SmartTerminalApp(QMainWindow):
                 description=result.reasoning
             )
             self.library_panel.refresh()
-            self.statusBar().showMessage("Command re-categorized", 2000)
+            self._show_status("Command re-categorized", 2000)
         else:
-            self.statusBar().showMessage("Re-categorization failed", 2000)
+            self._show_status("Re-categorization failed", 2000)
 
     def _re_categorize_category(self, category_name: str):
         """Re-categorize all commands that currently belong to a specific category."""
@@ -353,7 +529,7 @@ class SmartTerminalApp(QMainWindow):
 
         commands = self.command_store.get_by_category(category_name)
         if not commands:
-            self.statusBar().showMessage(f"No commands found in category '{category_name}'", 2000)
+            self._show_status(f"No commands found in category '{category_name}'", 2000)
             return
 
         reply = QMessageBox.question(
@@ -366,7 +542,7 @@ class SmartTerminalApp(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        self.statusBar().showMessage(f"Re-categorizing {len(commands)} commands in '{category_name}'...", 0)
+        self._show_status(f"Re-categorizing {len(commands)} commands in '{category_name}'...", 0)
 
         for cmd in commands:
             if cmd.id:
@@ -380,7 +556,7 @@ class SmartTerminalApp(QMainWindow):
                         description=result.reasoning,
                     )
         self.library_panel.refresh()
-        self.statusBar().showMessage(f"Finished re-categorizing '{category_name}'", 3000)
+        self._show_status(f"Finished re-categorizing '{category_name}'", 3000)
 
     def _force_re_categorize_all(self):
         """Force re-categorization of ALL commands in the library (can be very slow)."""
@@ -390,7 +566,7 @@ class SmartTerminalApp(QMainWindow):
 
         all_commands = self.command_store.get_recent(10000)
         if not all_commands:
-            self.statusBar().showMessage("No commands in library", 2000)
+            self._show_status("No commands in library", 2000)
             return
 
         reply = QMessageBox.question(
@@ -404,7 +580,7 @@ class SmartTerminalApp(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        self.statusBar().showMessage(f"Re-categorizing all {len(all_commands)} commands...", 0)
+        self._show_status(f"Re-categorizing all {len(all_commands)} commands...", 0)
 
         for cmd in all_commands:
             if cmd.id:
@@ -418,37 +594,26 @@ class SmartTerminalApp(QMainWindow):
                         description=result.reasoning,
                     )
         self.library_panel.refresh()
-        self.statusBar().showMessage("Finished re-categorizing all commands", 4000)
+        self._show_status("Finished re-categorizing all commands", 4000)
 
     def _on_model_loaded(self, success: bool, path: str):
         try:
             if success:
-                self._update_llm_status("Ready", success=True)
-                self.statusBar().showMessage(f"LLM loaded: {Path(path).name}", 3000)
+                # LLM is ready — we removed the bottom status label for minimalism
+                self._show_status(f"LLM loaded: {Path(path).name}", 3000)
 
                 # Auto re-categorize uncategorized commands
                 self._auto_re_categorize_uncategorized()
             else:
-                self._update_llm_status("Failed", success=False)
+                print(f"[Categorizer] Failed to load model: {path}")
         except RuntimeError:
             # UI objects may have been deleted
             pass
 
     def _update_llm_status(self, text: str, success: bool | None = None):
-        try:
-            if self._llm_status_label is None:
-                return
-            # Safe access in case the label was deleted during shutdown
-            self._llm_status_label.setText(f"LLM: {text}")
-            if success is True:
-                self._llm_status_label.setStyleSheet("color: #4CAF50; padding: 0 8px;")
-            elif success is False:
-                self._llm_status_label.setStyleSheet("color: #f44336; padding: 0 8px;")
-            else:
-                self._llm_status_label.setStyleSheet("color: #FF9800; padding: 0 8px;")
-        except RuntimeError:
-            # The QLabel C++ object has been deleted (e.g. during app shutdown)
-            pass
+        # No longer used — bottom status bar was removed for minimal UI.
+        # Keeping the method as a no-op to avoid breaking any remaining calls.
+        pass
 
     def _insert_into_active_terminal(self, text: str) -> None:
         """Insert text into the currently focused terminal (without executing)."""
@@ -456,7 +621,7 @@ class SmartTerminalApp(QMainWindow):
         if isinstance(current, TerminalWidget):
             current.send_text(text)
             current.setFocus()
-            self.statusBar().showMessage(f"Inserted: {text[:50]}", 2000)
+            self._show_status(f"Inserted: {text[:50]}", 2000)
 
     def _run_in_active_terminal(self, command: str) -> None:
         """Run a command in the active terminal.
@@ -482,10 +647,10 @@ class SmartTerminalApp(QMainWindow):
             if saved and saved.category == "uncategorized" and self.categorizer.is_available():
                 self._categorize_in_background(saved.id)
 
-            self.statusBar().showMessage(f"Ran & captured: {command[:50]}", 2000)
+            self._show_status(f"Ran & captured: {command[:50]}", 2000)
         except Exception as e:
             print(f"[Library Run] Failed to persist command: {e}")
-            self.statusBar().showMessage(f"Ran: {command[:50]}", 2000)
+            self._show_status(f"Ran: {command[:50]}", 2000)
 
     def _on_command_submitted(self, command_text: str, cwd: str) -> None:
         """Called when a terminal detects that the user submitted a command."""
@@ -505,7 +670,7 @@ class SmartTerminalApp(QMainWindow):
             # Use smart deduplication: don't spam the library with the same command
             saved = self.command_store.save_or_increment(cmd)
             self.library_panel.refresh()
-            self.statusBar().showMessage(f"Captured: {command_text[:60]}", 1500)
+            self._show_status(f"Captured: {command_text[:60]}", 1500)
 
             # Background LLM categorization (if available and still uncategorized)
             if saved and saved.category == "uncategorized" and self.categorizer.is_available():
@@ -560,6 +725,297 @@ class SmartTerminalApp(QMainWindow):
         self._categorize_workers.append(worker)
         # Clean up finished workers occasionally
         self._categorize_workers = [w for w in self._categorize_workers if w.isRunning()]
+
+    def _apply_modern_dark_theme(self) -> None:
+        """Apply a clean, minimalistic, modern dark theme across the entire app."""
+        dark_stylesheet = """
+            /* === Global === */
+            QMainWindow, QWidget {
+                background-color: #1e1e1e;
+                color: #cccccc;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            }
+
+            /* Rounded container for the entire borderless window */
+            #mainContainer {
+                background-color: #1e1e1e;
+                border-radius: 10px;
+                border: 1px solid #333333;
+            }
+
+            /* Custom borderless title bar */
+            #titleBar {
+                background-color: #252526;
+                border-bottom: 1px solid #2d2d30;
+                border-top-left-radius: 10px;
+                border-top-right-radius: 10px;
+            }
+
+            /* Ensure bottom corners are also rounded */
+            QSplitter {
+                border-bottom-left-radius: 10px;
+                border-bottom-right-radius: 10px;
+            }
+
+            /* === Menu Bar (blends under custom title bar) === */
+            QMenuBar {
+                background-color: #252526;
+                border: none;
+                border-bottom: 1px solid #2d2d30;
+                padding: 2px 4px;
+            }
+            QMenuBar::item {
+                padding: 5px 10px;
+                background: transparent;
+            }
+            QMenuBar::item:selected {
+                background: #2a2a2a;
+            }
+
+            /* === Menus === */
+            QMenu {
+                background-color: #252526;
+                border: 1px solid #3c3c3c;
+                padding: 4px;
+            }
+            QMenu::item {
+                padding: 6px 24px 6px 12px;
+            }
+            QMenu::item:selected {
+                background-color: #264f78;
+                color: white;
+            }
+
+            /* === Toolbar - minimal and flat === */
+            QToolBar {
+                background-color: #252526;
+                border: none;
+                border-bottom: 1px solid #2d2d30;
+                spacing: 2px;
+                padding: 3px 8px;
+            }
+            QToolBar QToolButton {
+                padding: 4px 8px;
+                border-radius: 3px;
+            }
+            QToolBar QToolButton:hover {
+                background-color: #2a2a2a;
+            }
+
+            /* === Splitter === */
+            QSplitter::handle {
+                background-color: #2d2d30;
+                width: 1px;
+            }
+            QSplitter::handle:hover {
+                background-color: #3c3c3c;
+            }
+
+            /* === Tabs - modern flat look === */
+            QTabWidget::pane {
+                border: 1px solid #2d2d30;
+                background: #1e1e1e;
+                top: -1px;
+            }
+            QTabBar {
+                background: #252526;
+            }
+            QTabBar::tab {
+                background: #252526;
+                color: #aaaaaa;
+                padding: 7px 16px;
+                border: none;
+                border-bottom: 3px solid transparent;
+                margin-right: 1px;
+                font-size: 12px;
+            }
+            QTabBar::tab:selected {
+                background: #1e1e1e;
+                color: #ffffff;
+                border-bottom: 3px solid #4a9eff;
+            }
+            QTabBar::tab:hover:!selected {
+                background: #2a2a2a;
+                color: #cccccc;
+            }
+            QTabBar::close-button {
+                image: none;
+                subcontrol-position: right;
+            }
+
+            /* === Status Bar === */
+            QStatusBar {
+                background-color: #252526;
+                border-top: 1px solid #2d2d30;
+                color: #888888;
+            }
+
+            /* === Line Edit (search etc) - modern === */
+            QLineEdit {
+                background-color: #2d2d30;
+                border: 1px solid #3c3c3c;
+                border-radius: 5px;
+                padding: 6px 10px;
+                color: #e0e0e0;
+                selection-background-color: #264f78;
+            }
+            QLineEdit:focus {
+                border: 1px solid #4a9eff;
+                background-color: #2a2a2a;
+            }
+
+            /* === Tree Widget (Command Library) === */
+            QTreeWidget {
+                background-color: #212121;
+                border: none;
+                outline: 0;
+                font-size: 12.5px;
+            }
+            QTreeWidget::item {
+                padding: 5px 8px;
+                border-radius: 3px;
+            }
+            QTreeWidget::item:hover {
+                background-color: #2a2a2a;
+            }
+            QTreeWidget::item:selected {
+                background-color: #264f78;
+                color: #ffffff;
+            }
+            QTreeWidget::item:selected:active {
+                background-color: #264f78;
+            }
+
+            /* === Buttons - clean and minimal === */
+            QPushButton {
+                background-color: #2d2d30;
+                border: 1px solid #3c3c3c;
+                border-radius: 4px;
+                padding: 5px 11px;
+                color: #cccccc;
+            }
+            QPushButton:hover {
+                background-color: #353538;
+                border-color: #4a4a4d;
+            }
+            QPushButton:pressed {
+                background-color: #1f1f1f;
+            }
+
+            /* Small icon buttons (refresh etc) */
+            QPushButton#small {
+                padding: 2px 6px;
+                font-size: 13px;
+            }
+
+            /* === Labels === */
+            QLabel {
+                color: #cccccc;
+            }
+
+            /* === Scrollbars - thin and modern === */
+            QScrollBar:vertical {
+                background: #212121;
+                width: 8px;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                background: #4a4a4d;
+                border-radius: 4px;
+                min-height: 20px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #5a5a5d;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
+            }
+        """
+        self.setStyleSheet(dark_stylesheet)
+
+    # ==================================================================
+    # Frameless window resizing (makes all sides scalable)
+    # ==================================================================
+
+    def _get_resize_direction(self, pos: QPoint):
+        """Determine which edge/corner the mouse is on for resizing."""
+        rect = self.rect()
+        margin = self._resize_margin
+
+        left = pos.x() <= margin
+        right = pos.x() >= rect.width() - margin
+        top = pos.y() <= margin
+        bottom = pos.y() >= rect.height() - margin
+
+        if left and top:     return "top_left"
+        if right and top:    return "top_right"
+        if left and bottom:  return "bottom_left"
+        if right and bottom: return "bottom_right"
+        if left:   return "left"
+        if right:  return "right"
+        if top:    return "top"
+        if bottom: return "bottom"
+        return None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._resize_direction = self._get_resize_direction(event.pos())
+            if self._resize_direction:
+                self._drag_position = event.globalPosition().toPoint()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._resize_direction:
+            # Perform resize
+            global_pos = event.globalPosition().toPoint()
+            diff = global_pos - self._drag_position
+            geo = self.geometry()
+
+            if "left" in self._resize_direction:
+                geo.setLeft(geo.left() + diff.x())
+            if "right" in self._resize_direction:
+                geo.setRight(geo.right() + diff.x())
+            if "top" in self._resize_direction:
+                geo.setTop(geo.top() + diff.y())
+            if "bottom" in self._resize_direction:
+                geo.setBottom(geo.bottom() + diff.y())
+
+            self.setGeometry(geo)
+            self._drag_position = global_pos
+            event.accept()
+            return
+
+        # Update cursor based on position
+        direction = self._get_resize_direction(event.pos())
+        self._update_resize_cursor(direction)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._resize_direction:
+            self._resize_direction = None
+            self.unsetCursor()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _update_resize_cursor(self, direction):
+        if not direction:
+            self.unsetCursor()
+            return
+
+        cursors = {
+            "left": Qt.CursorShape.SizeHorCursor,
+            "right": Qt.CursorShape.SizeHorCursor,
+            "top": Qt.CursorShape.SizeVerCursor,
+            "bottom": Qt.CursorShape.SizeVerCursor,
+            "top_left": Qt.CursorShape.SizeFDiagCursor,
+            "bottom_right": Qt.CursorShape.SizeFDiagCursor,
+            "top_right": Qt.CursorShape.SizeBDiagCursor,
+            "bottom_left": Qt.CursorShape.SizeBDiagCursor,
+        }
+        self.setCursor(cursors.get(direction, Qt.CursorShape.ArrowCursor))
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         # Clean up all PTY sessions
