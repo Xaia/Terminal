@@ -109,6 +109,12 @@ class LibraryPanel(QWidget):
 
     def _build_tooltip(self, cmd: Command) -> str:
         lines = [f"<b>{cmd.command}</b>"]
+
+        # LLM-generated description is the star of the show
+        if cmd.description:
+            lines.append(f"<i>{cmd.description}</i>")
+            lines.append("")  # spacer
+
         if cmd.cwd:
             lines.append(f"<i>cwd:</i> {cmd.cwd}")
         if cmd.exit_code is not None:

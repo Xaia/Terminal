@@ -50,6 +50,7 @@ class CommandStore:
                 subcategory TEXT,
                 tags TEXT,
                 notes TEXT,
+                description TEXT,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
                 is_hidden INTEGER NOT NULL DEFAULT 0,
                 times_used INTEGER NOT NULL DEFAULT 1,
@@ -75,6 +76,11 @@ class CommandStore:
         except sqlite3.OperationalError:
             self._conn.execute("ALTER TABLE commands ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0")
             self._conn.execute("ALTER TABLE commands ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0")
+
+        try:
+            self._conn.execute("SELECT description FROM commands LIMIT 1")
+        except sqlite3.OperationalError:
+            self._conn.execute("ALTER TABLE commands ADD COLUMN description TEXT")
 
         self._conn.commit()
 
@@ -199,8 +205,9 @@ class CommandStore:
         category: str | None = None,
         subcategory: str | None = None,
         tags: list[str] | None = None,
+        description: str | None = None,
     ) -> None:
-        """Update categorization fields for a command."""
+        """Update categorization fields for a command (including LLM description)."""
         sets = []
         params: list[Any] = []
 
@@ -213,6 +220,9 @@ class CommandStore:
         if tags is not None:
             sets.append("tags = ?")
             params.append(",".join(tags))
+        if description is not None:
+            sets.append("description = ?")
+            params.append(description)
 
         if not sets:
             return

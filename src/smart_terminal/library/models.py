@@ -33,6 +33,7 @@ class Command(BaseModel):
 
     # User enrichment
     notes: str | None = None
+    description: str | None = None   # LLM-generated plain English description
     is_favorite: bool = False
     is_hidden: bool = False
 

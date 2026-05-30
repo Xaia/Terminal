@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
 from smart_terminal.terminal.widget import TerminalWidget
 from smart_terminal.library.panel import LibraryPanel
 from smart_terminal.library.store import CommandStore
+from smart_terminal.library.categorizer import CommandCategorizer
 from smart_terminal.settings import SettingsManager
 from smart_terminal.ui.settings_dialog import SettingsDialog
 
@@ -44,6 +45,17 @@ class SmartTerminalApp(QMainWindow):
         # Settings & Data
         self.settings_manager = SettingsManager()
         self.command_store = CommandStore()
+
+        # LLM Categorizer (lazy - only loads if model is found)
+        possible_model_paths = [
+            Path.home() / ".config" / "smart-terminal" / "models" / "gemma-2-2b-it.Q4_K_M.gguf",
+            Path.home() / ".config" / "smart-terminal" / "models" / "phi-3.5-mini-instruct.Q4_K_M.gguf",
+        ]
+        model_path = next((p for p in possible_model_paths if p.exists()), None)
+        self.categorizer = CommandCategorizer(str(model_path) if model_path else None)
+
+        if not self.categorizer.is_available():
+            print("[App] No LLM model found. Commands will not be auto-categorized yet.")
 
         self._setup_ui()
         self._setup_actions()
@@ -256,8 +268,53 @@ class SmartTerminalApp(QMainWindow):
             saved = self.command_store.save_or_increment(cmd)
             self.library_panel.refresh()
             self.statusBar().showMessage(f"Captured: {command_text[:60]}", 1500)
+
+            # Background LLM categorization (if available and still uncategorized)
+            if saved and saved.category == "uncategorized" and self.categorizer.is_available():
+                self._categorize_in_background(saved.id)
+
         except Exception as e:
             print(f"[Auto-capture] Failed to save command: {e}")
+
+    def _categorize_in_background(self, command_id: int) -> None:
+        """Run LLM categorization in a background thread."""
+        from PyQt6.QtCore import QThread, pyqtSignal
+
+        class CategorizeWorker(QThread):
+            finished = pyqtSignal(int, dict)
+
+            def __init__(self, categorizer, store, cmd_id):
+                super().__init__()
+                self.categorizer = categorizer
+                self.store = store
+                self.cmd_id = cmd_id
+
+            def run(self):
+                cmd = self.store.get_command(self.cmd_id)
+                if not cmd:
+                    return
+
+                result = self.categorizer.categorize(cmd)
+                if result:
+                    self.store.update_category(
+                        self.cmd_id,
+                        category=result.category,
+                        subcategory=result.subcategory,
+                        tags=result.tags,
+                        description=result.reasoning,
+                    )
+                    self.finished.emit(self.cmd_id, result.model_dump())
+
+        worker = CategorizeWorker(self.categorizer, self.command_store, command_id)
+        worker.finished.connect(lambda cmd_id, _: self.library_panel.refresh())
+        worker.start()
+
+        # Keep reference so it doesn't get garbage collected
+        if not hasattr(self, "_categorize_workers"):
+            self._categorize_workers = []
+        self._categorize_workers.append(worker)
+        # Clean up finished workers occasionally
+        self._categorize_workers = [w for w in self._categorize_workers if w.isRunning()]
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         # Clean up all PTY sessions
