@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 
 from smart_terminal.terminal.widget import TerminalWidget
 from smart_terminal.library.panel import LibraryPanel
+from smart_terminal.library.store import CommandStore
 from smart_terminal.settings import SettingsManager
 from smart_terminal.ui.settings_dialog import SettingsDialog
 
@@ -40,8 +41,9 @@ class SmartTerminalApp(QMainWindow):
 
         self._terminals: list[TerminalWidget] = []
 
-        # Settings
+        # Settings & Data
         self.settings_manager = SettingsManager()
+        self.command_store = CommandStore()
 
         self._setup_ui()
         self._setup_actions()
@@ -66,9 +68,11 @@ class SmartTerminalApp(QMainWindow):
         main_layout.addWidget(self.splitter)
 
         # === Left: Command Library (smart grouping) ===
-        self.library_panel = LibraryPanel()
+        self.library_panel = LibraryPanel(self.command_store)
         self.library_panel.setMinimumWidth(280)
         self.library_panel.setMaximumWidth(420)
+        self.library_panel.command_insert_requested.connect(self._insert_into_active_terminal)
+        self.library_panel.command_run_requested.connect(self._run_in_active_terminal)
         self.splitter.addWidget(self.library_panel)
 
         # === Right: Terminal area ===
@@ -215,6 +219,22 @@ class SmartTerminalApp(QMainWindow):
         self.statusBar().showMessage(
             f"Theme changed to: {new_theme.name}", 2500
         )
+
+    def _insert_into_active_terminal(self, text: str) -> None:
+        """Insert text into the currently focused terminal."""
+        current = self.terminal_tabs.currentWidget()
+        if isinstance(current, TerminalWidget):
+            # For now we just append to the input conceptually.
+            # In a real implementation we would simulate typing or use a better API.
+            print(f"[Library] Insert requested: {text}")
+            self.statusBar().showMessage(f"Insert: {text[:60]}", 2000)
+
+    def _run_in_active_terminal(self, command: str) -> None:
+        """Run a command in the active terminal (placeholder for now)."""
+        current = self.terminal_tabs.currentWidget()
+        if isinstance(current, TerminalWidget):
+            print(f"[Library] Run requested: {command}")
+            self.statusBar().showMessage(f"Would run: {command}", 2000)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         # Clean up all PTY sessions
