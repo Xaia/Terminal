@@ -189,8 +189,10 @@ class TerminalWidget(QWidget):
         try:
             self._process = PtyProcess.spawn([self.shell], dimensions=(24, 80))
 
-            # Use HistoryScreen for real scrollback (much better than fixed 24 lines)
-            self._screen = HistoryScreen(80, 40, history=2000)
+            # Use HistoryScreen with large history for effectively "infinite" scrollback.
+            # 20,000+ lines feels unlimited for normal use. We can trim the QTextEdit
+            # document later if memory becomes a concern with truly massive output.
+            self._screen = HistoryScreen(80, 40, history=20000)
             self._stream = Stream(self._screen)
 
             # Start background reader
@@ -246,9 +248,43 @@ class TerminalWidget(QWidget):
         # Current approach: still do a full rebuild but only when there was actual change.
         # This is already much better than before because we skip frames with no dirty rows.
         # Next level (if still needed): use QTextCursor to replace only the dirty lines.
+        # Render full history + current screen so the user can scroll back arbitrarily far
         html_lines = []
-        buffer = self._screen.buffer
 
+        # History comes first (older lines)
+        for line in self._screen.history:
+            line_html = []
+            current_style = None
+            run_text = []
+
+            for x in range(self._screen.columns):
+                try:
+                    char = line[x]
+                except (KeyError, IndexError):
+                    char = None
+
+                if char is None:
+                    char_text = " "
+                    style = {}
+                else:
+                    char_text = char.data
+                    style = self._char_style(char)
+
+                if style != current_style:
+                    if run_text:
+                        line_html.append(self._make_span(current_style, "".join(run_text)))
+                        run_text = []
+                    current_style = style
+
+                run_text.append(char_text)
+
+            if run_text:
+                line_html.append(self._make_span(current_style, "".join(run_text)))
+
+            html_lines.append("".join(line_html) or "&nbsp;")
+
+        # Then current visible screen
+        buffer = self._screen.buffer
         for y in range(self._screen.lines):
             line_html = []
             current_style = None
@@ -287,6 +323,19 @@ class TerminalWidget(QWidget):
             # Auto-scroll to bottom like a real terminal (unless user scrolled up)
             if at_bottom:
                 scrollbar.setValue(scrollbar.maximum())
+
+                # Only trim old content when the user is at the bottom.
+                # This preserves scrollback for people who are reading older output.
+                MAX_LINES = 15000
+                doc = self.text_edit.document()
+                if doc.blockCount() > MAX_LINES:
+                    cursor = self.text_edit.textCursor()
+                    cursor.movePosition(QTextCursor.MoveOperation.Start)
+                    for _ in range(doc.blockCount() - MAX_LINES):
+                        cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
+                        cursor.removeSelectedText()
+                        cursor.deleteChar()  # remove the block separator
+
 
         # Update cursor position (approximate)
         cursor = self.text_edit.textCursor()
