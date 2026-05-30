@@ -265,12 +265,10 @@ class TerminalWidget(QWidget):
             run_text = []
 
             for x in range(self._screen.columns):
-                try:
-                    char = line[x]
-                except (KeyError, IndexError):
-                    char = None
+                # Use .get() + attribute check for robustness against pyte internals
+                char = line.get(x) if hasattr(line, "get") else None
 
-                if char is None:
+                if char is None or not hasattr(char, "data"):
                     char_text = " "
                     style = {}
                 else:
@@ -305,8 +303,19 @@ class TerminalWidget(QWidget):
             run_text = []
 
             for x in range(self._screen.columns):
-                char = line_obj[x]
-                style = self._char_style(char)
+                # Safe character access.
+                # pyte's Line objects can sometimes return their internal
+                # default factory (StaticDefaultDict) instead of a Char
+                # when the column has never been written to in certain states.
+                char = line_obj.get(x) if hasattr(line_obj, "get") else None
+
+                if char is None or not hasattr(char, "data"):
+                    # Treat as blank space
+                    char_text = " "
+                    style = {}
+                else:
+                    char_text = char.data
+                    style = self._char_style(char)
 
                 if style != current_style:
                     if run_text:
@@ -314,7 +323,7 @@ class TerminalWidget(QWidget):
                         run_text = []
                     current_style = style
 
-                run_text.append(char.data)
+                run_text.append(char_text)
 
             if run_text:
                 line_html.append(self._make_span(current_style, "".join(run_text)))
