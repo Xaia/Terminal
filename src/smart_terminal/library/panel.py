@@ -29,6 +29,7 @@ class LibraryPanel(QWidget):
         self.store = store
         self.categorizer = categorizer
         self._all_commands: list[Command] = []
+        self._current_search_query: str | None = None
         self._setup_ui()
         self.refresh()
 
@@ -85,6 +86,7 @@ class LibraryPanel(QWidget):
         self.back_btn.setVisible(False)
         if hasattr(self, 'refresh_btn'):
             self.refresh_btn.setVisible(True)
+        self._current_search_query = None
         self.tree.clear()
         self._all_commands = []
 
@@ -209,13 +211,17 @@ class LibraryPanel(QWidget):
         1. From your library (existing commands)
         2. AI Suggestions (new commands the LLM recommends)
         """
+        is_new_search = self._current_search_query != query
+
+        self._current_search_query = query
         self.back_btn.setVisible(True)
         if hasattr(self, 'refresh_btn'):
             self.refresh_btn.setVisible(False)
-        self.tree.clear()
 
-        loading = QTreeWidgetItem([f"🔍 Searching for: {query} ..."])
-        self.tree.addTopLevelItem(loading)
+        if is_new_search:
+            self.tree.clear()
+            loading = QTreeWidgetItem([f"🔍 Searching for: {query} ..."])
+            self.tree.addTopLevelItem(loading)
 
         from PyQt6.QtCore import QThread, pyqtSignal
 
@@ -261,53 +267,95 @@ class LibraryPanel(QWidget):
         self._search_workers = [w for w in self._search_workers if w.isRunning()]
 
     def _on_semantic_results(self, data: dict):
-        self.tree.clear()
         query = data.get("query", "")
+
+        # Ignore stale results from previous searches
+        if self._current_search_query != query:
+            return
 
         library_results = data.get("library", [])
         ai_results = data.get("ai", [])
 
-        # Section 1: From your library
-        if library_results:
-            lib_root = QTreeWidgetItem([f"📚 From your library"])
-            self.tree.addTopLevelItem(lib_root)
-            lib_root.setExpanded(True)
-            for item in library_results:
-                cmd: Command = item["command"]
-                why = item.get("why", "")
-                label = f"{cmd.command[:60]}{'…' if len(cmd.command) > 60 else ''}"
-                tree_item = QTreeWidgetItem([label])
-                tree_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
-                tooltip = f"<b>Why relevant:</b> {why}<br><br>" + self._build_tooltip(cmd)
-                tree_item.setToolTip(0, tooltip)
-                lib_root.addChild(tree_item)
-        else:
-            no_lib = QTreeWidgetItem([f"📚 From your library — no strong matches for '{query}'"])
-            self.tree.addTopLevelItem(no_lib)
+        # First time we get results for this query → build the two-section structure
+        is_first_batch = self.tree.topLevelItemCount() == 0 or \
+                         (self.tree.topLevelItemCount() > 0 and 
+                          "Searching for" in self.tree.topLevelItem(0).text(0) or
+                          "Thinking about" in self.tree.topLevelItem(0).text(0))
 
-        # Section 2: AI Suggestions (new commands)
-        if ai_results:
+        if is_first_batch:
+            self.tree.clear()
+
+            # Library section
+            if library_results:
+                lib_root = QTreeWidgetItem([f"📚 From your library"])
+                self.tree.addTopLevelItem(lib_root)
+                lib_root.setExpanded(True)
+                for item in library_results:
+                    cmd: Command = item["command"]
+                    why = item.get("why", "")
+                    label = f"{cmd.command[:60]}{'…' if len(cmd.command) > 60 else ''}"
+                    tree_item = QTreeWidgetItem([label])
+                    tree_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
+                    tooltip = f"<b>Why relevant:</b> {why}<br><br>" + self._build_tooltip(cmd)
+                    tree_item.setToolTip(0, tooltip)
+                    lib_root.addChild(tree_item)
+            else:
+                no_lib = QTreeWidgetItem([f"📚 From your library — no strong matches for '{query}'"])
+                self.tree.addTopLevelItem(no_lib)
+
+            # AI Suggestions root (we will append to this later)
             ai_root = QTreeWidgetItem([f"🤖 AI Suggestions (new)"])
             self.tree.addTopLevelItem(ai_root)
             ai_root.setExpanded(True)
+            ai_root.setData(0, Qt.ItemDataRole.UserRole, "ai_suggestions_root")
+
+            # Add initial AI suggestions
             for suggestion in ai_results:
-                cmd_text = suggestion.get("command", "")
-                desc = suggestion.get("description", "")
-                why = suggestion.get("why", "")
-                label = f"{cmd_text[:60]}{'…' if len(cmd_text) > 60 else ''}"
-                tree_item = QTreeWidgetItem([label])
-                # For AI suggestions we store a dict instead of a saved Command
-                tree_item.setData(0, Qt.ItemDataRole.UserRole, {
-                    "is_suggestion": True,
-                    "command": cmd_text,
-                    "description": desc,
-                    "why": why
-                })
-                tooltip = f"<b>Why relevant:</b> {why}<br><br><b>Description:</b> {desc}"
-                tree_item.setToolTip(0, tooltip)
-                ai_root.addChild(tree_item)
+                self._add_ai_suggestion_to_tree(suggestion)
+        else:
+            # Subsequent batches → only append new AI suggestions
+            for suggestion in ai_results:
+                self._add_ai_suggestion_to_tree(suggestion)
 
         self.status_label.setText(f"Search results for: {query}")
+
+    def _add_ai_suggestion_to_tree(self, suggestion: dict):
+        """Append a new AI suggestion to the existing AI Suggestions branch without clearing other content."""
+        ai_root = None
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            if item.data(0, Qt.ItemDataRole.UserRole) == "ai_suggestions_root":
+                ai_root = item
+                break
+
+        if ai_root is None:
+            ai_root = QTreeWidgetItem([f"🤖 AI Suggestions (new)"])
+            self.tree.addTopLevelItem(ai_root)
+            ai_root.setExpanded(True)
+            ai_root.setData(0, Qt.ItemDataRole.UserRole, "ai_suggestions_root")
+
+        cmd_text = suggestion.get("command", "")
+        desc = suggestion.get("description", "")
+        why = suggestion.get("why", "")
+
+        # Prevent exact duplicates
+        for i in range(ai_root.childCount()):
+            child = ai_root.child(i)
+            existing = child.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(existing, dict) and existing.get("command") == cmd_text:
+                return
+
+        label = f"{cmd_text[:60]}{'…' if len(cmd_text) > 60 else ''}"
+        tree_item = QTreeWidgetItem([label])
+        tree_item.setData(0, Qt.ItemDataRole.UserRole, {
+            "is_suggestion": True,
+            "command": cmd_text,
+            "description": desc,
+            "why": why
+        })
+        tooltip = f"<b>Why relevant:</b> {why}<br><br><b>Description:</b> {desc}"
+        tree_item.setToolTip(0, tooltip)
+        ai_root.addChild(tree_item)
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         data = item.data(0, Qt.ItemDataRole.UserRole)
