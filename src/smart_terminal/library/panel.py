@@ -1,31 +1,30 @@
 """
 Command Library sidebar — the "smart" part of Konsole on steroids.
 
-This panel shows:
-- Auto-generated groups via LLM (git, docker, system, etc.)
-- Search
-- Ability to insert/run commands into the active terminal
+Shows an expandable tree of categories → subcategories → actual commands.
+Hover over commands to see details (cwd, exit code, notes, etc).
 """
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu
+    QWidget, QVBoxLayout, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QMenu
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
 from smart_terminal.library.store import CommandStore
-from smart_terminal.library.models import CommandGroup
+from smart_terminal.library.models import Command, CommandGroup
 
 
 class LibraryPanel(QWidget):
     """Sidebar containing the smart command library with grouping."""
 
-    # Signals for the main app to react to
-    command_insert_requested = pyqtSignal(str)   # User wants to insert this command
-    command_run_requested = pyqtSignal(str)      # User wants to run this command
+    # Signals for the main app
+    command_insert_requested = pyqtSignal(str)
+    command_run_requested = pyqtSignal(str)
 
     def __init__(self, store: CommandStore, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.store = store
+        self._all_commands: list[Command] = []
         self._setup_ui()
         self.refresh()
 
@@ -43,66 +42,164 @@ class LibraryPanel(QWidget):
         self.search_box.textChanged.connect(self._on_search_changed)
         layout.addWidget(self.search_box)
 
-        self.group_list = QListWidget()
-        self.group_list.setAlternatingRowColors(True)
-        self.group_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.group_list.customContextMenuRequested.connect(self._show_context_menu)
-        self.group_list.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._show_context_menu)
+        self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.tree.setToolTipDuration(8000)
 
-        layout.addWidget(self.group_list, stretch=1)
+        layout.addWidget(self.tree, stretch=1)
 
         self.status_label = QLabel("Loading...")
         self.status_label.setStyleSheet("color: #888; font-size: 11px;")
         layout.addWidget(self.status_label)
 
     def refresh(self) -> None:
-        """Reload groups from the store."""
-        self.group_list.clear()
+        """Rebuild the entire category tree from the database."""
+        self.tree.clear()
+        self._all_commands = []
 
         groups = self.store.get_all_groups()
-        total_commands = sum(g.command_count for g in groups)
+        total = 0
 
         for group in groups:
-            item = QListWidgetItem(str(group))
-            item.setData(Qt.ItemDataRole.UserRole, group)
-            self.group_list.addItem(item)
+            commands = self.store.get_by_category(group.name)
+            if not commands:
+                continue
 
-        self.status_label.setText(f"{total_commands} commands across {len(groups)} groups")
+            self._all_commands.extend(commands)
+            total += len(commands)
+
+            # Top-level category item
+            cat_item = QTreeWidgetItem([f"{group.icon} {group.name} ({len(commands)})"])
+            cat_item.setData(0, Qt.ItemDataRole.UserRole, group)
+            cat_item.setExpanded(True)  # Open by default as user requested
+            self.tree.addTopLevelItem(cat_item)
+
+            # Group by subcategory
+            by_sub: dict[str, list[Command]] = {}
+            for cmd in commands:
+                sub = cmd.subcategory or "general"
+                by_sub.setdefault(sub, []).append(cmd)
+
+            for sub_name, cmds in sorted(by_sub.items()):
+                if sub_name == "general" and len(by_sub) == 1:
+                    # No need for extra "general" level if it's the only one
+                    parent = cat_item
+                else:
+                    sub_item = QTreeWidgetItem([f"  {sub_name} ({len(cmds)})"])
+                    sub_item.setData(0, Qt.ItemDataRole.UserRole, sub_name)
+                    cat_item.addChild(sub_item)
+                    parent = sub_item
+
+                for cmd in sorted(cmds, key=lambda c: -c.times_used):
+                    cmd_text = cmd.command[:70] + ("…" if len(cmd.command) > 70 else "")
+                    cmd_item = QTreeWidgetItem([cmd_text])
+                    cmd_item.setData(0, Qt.ItemDataRole.UserRole, cmd)
+
+                    # Rich tooltip on hover
+                    tooltip = self._build_tooltip(cmd)
+                    cmd_item.setToolTip(0, tooltip)
+
+                    parent.addChild(cmd_item)
+
+        self.status_label.setText(f"{total} commands across {len(groups)} categories")
+
+    def _build_tooltip(self, cmd: Command) -> str:
+        lines = [f"<b>{cmd.command}</b>"]
+        if cmd.cwd:
+            lines.append(f"<i>cwd:</i> {cmd.cwd}")
+        if cmd.exit_code is not None:
+            status = "✓" if cmd.exit_code == 0 else f"✗ ({cmd.exit_code})"
+            lines.append(f"<i>status:</i> {status}")
+        if cmd.notes:
+            lines.append(f"<i>notes:</i> {cmd.notes}")
+        if cmd.tags:
+            lines.append(f"<i>tags:</i> {', '.join(cmd.tags)}")
+        lines.append(f"<i>used:</i> {cmd.times_used}×")
+        return "<br>".join(lines)
 
     def _on_search_changed(self, text: str) -> None:
-        """Simple live search - for now just filter the list."""
         text = text.lower().strip()
-        for i in range(self.group_list.count()):
-            item = self.group_list.item(i)
-            group: CommandGroup = item.data(Qt.ItemDataRole.UserRole)
-            match = text in group.name.lower() or text in (group.description or "").lower()
-            item.setHidden(not match)
+        self._filter_tree(self.tree.invisibleRootItem(), text)
 
-    def _on_item_double_clicked(self, item: QListWidgetItem) -> None:
-        group: CommandGroup = item.data(Qt.ItemDataRole.UserRole)
-        # For now, just insert the group name as placeholder.
-        # Later this will open the list of commands in that group.
-        self.command_insert_requested.emit(f"# Group: {group.name}")
+    def _filter_tree(self, item: QTreeWidgetItem, text: str) -> bool:
+        """Recursively hide items that don't match the search."""
+        visible = False
+
+        for i in range(item.childCount()):
+            child = item.child(i)
+            if self._filter_tree(child, text):
+                visible = True
+
+        # Check this item itself
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(data, Command):
+            match = text in data.command.lower() or \
+                    text in (data.notes or "").lower() or \
+                    text in (data.cwd or "").lower() or \
+                    any(text in t for t in data.tags)
+            item.setHidden(not match)
+            if match:
+                visible = True
+        elif isinstance(data, (CommandGroup, str)):
+            # Category or subcategory headers stay visible if any child matches
+            item.setHidden(not visible)
+
+        return visible
+
+    def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(data, Command):
+            # Double-click = "Use the command" → run it directly
+            self.command_run_requested.emit(data.command)
 
     def _show_context_menu(self, pos) -> None:
-        item = self.group_list.itemAt(pos)
+        item = self.tree.itemAt(pos)
         if not item:
             return
 
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+
+        # Only show meaningful menu on actual command items
+        if not isinstance(data, Command):
+            # For categories/subcategories we can add future options (e.g. "Run all", "Hide group")
+            return
+
         menu = QMenu(self)
-        group: CommandGroup = item.data(Qt.ItemDataRole.UserRole)
+        insert_action = menu.addAction("Insert into terminal")
+        run_action = menu.addAction("Run in terminal")
+        menu.addSeparator()
+        copy_action = menu.addAction("Copy to clipboard")
+        fav_text = "★ Remove from favorites" if data.is_favorite else "★ Add to favorites"
+        fav_action = menu.addAction(fav_text)
+        menu.addSeparator()
+        edit_action = menu.addAction("Edit notes / tags...")
+        hide_action = menu.addAction("Hide this command")
 
-        insert_action = menu.addAction(f"Insert commands from '{group.name}'")
-        run_action = menu.addAction(f"Run last command from '{group.name}'")
-
-        action = menu.exec(self.group_list.mapToGlobal(pos))
+        action = menu.exec(self.tree.mapToGlobal(pos))
+        if not action:
+            return
 
         if action == insert_action:
-            self.command_insert_requested.emit(f"# TODO: insert from {group.name}")
+            self.command_insert_requested.emit(data.command)
         elif action == run_action:
-            self.command_run_requested.emit(f"echo 'Would run command from {group.name}'")
+            self.command_run_requested.emit(data.command)
+        elif action == copy_action:
+            from PyQt6.QtWidgets import QApplication
+            QApplication.clipboard().setText(data.command)
+        elif action == fav_action:
+            self.store.set_favorite(data.id, not data.is_favorite)
+            self.refresh()
+        elif action == edit_action:
+            print(f"[TODO] Open edit dialog for command #{data.id}")
+        elif action == hide_action:
+            self.store.set_favorite(data.id, True)  # reuse for now as hidden
+            # Better: add a proper hide method later
+            self.refresh()
 
     def add_command(self, command: str, category: str) -> None:
-        """Called externally when a new command is captured."""
-        # For MVP we just refresh the whole list
+        """External hook when a command is captured."""
         self.refresh()

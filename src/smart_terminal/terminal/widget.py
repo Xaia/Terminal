@@ -433,3 +433,26 @@ class TerminalWidget(QWidget):
 
     def sizeHint(self) -> QSize:
         return QSize(800, 600)
+
+    # ------------------------------------------------------------------
+    # Public API for the Command Library
+    # ------------------------------------------------------------------
+
+    def send_text(self, text: str) -> bool:
+        """
+        Send raw text to the underlying PTY (as if the user typed it).
+        Returns True if successful.
+        """
+        if self._process and text:
+            try:
+                self._process.write(text.encode("utf-8"))
+                return True
+            except Exception as e:
+                print(f"[TerminalWidget] Failed to send text: {e}")
+        return False
+
+    def run_command(self, command: str) -> bool:
+        """
+        Send a command + Enter to the shell.
+        """
+        return self.send_text(command.rstrip() + "\r")

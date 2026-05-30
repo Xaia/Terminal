@@ -221,20 +221,20 @@ class SmartTerminalApp(QMainWindow):
         )
 
     def _insert_into_active_terminal(self, text: str) -> None:
-        """Insert text into the currently focused terminal."""
+        """Insert text into the currently focused terminal (without executing)."""
         current = self.terminal_tabs.currentWidget()
         if isinstance(current, TerminalWidget):
-            # For now we just append to the input conceptually.
-            # In a real implementation we would simulate typing or use a better API.
-            print(f"[Library] Insert requested: {text}")
-            self.statusBar().showMessage(f"Insert: {text[:60]}", 2000)
+            current.send_text(text)
+            current.setFocus()
+            self.statusBar().showMessage(f"Inserted: {text[:50]}", 2000)
 
     def _run_in_active_terminal(self, command: str) -> None:
-        """Run a command in the active terminal (placeholder for now)."""
+        """Run a command in the active terminal."""
         current = self.terminal_tabs.currentWidget()
         if isinstance(current, TerminalWidget):
-            print(f"[Library] Run requested: {command}")
-            self.statusBar().showMessage(f"Would run: {command}", 2000)
+            current.run_command(command)
+            current.setFocus()
+            self.statusBar().showMessage(f"Ran: {command[:50]}", 2000)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         # Clean up all PTY sessions
