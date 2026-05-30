@@ -1,0 +1,193 @@
+"""
+Main application window for Smart Terminal.
+
+This is "Konsole on steroids":
+- Real PTY terminals in tabs (started from the GUI)
+- Powerful smart command library as a first-class sidebar
+- LLM-powered auto grouping (via small local model)
+"""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtWidgets import (
+    QMainWindow,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QSplitter,
+    QTabWidget,
+    QToolBar,
+    QStatusBar,
+    QLabel,
+    QMessageBox,
+)
+
+from smart_terminal.terminal.widget import TerminalWidget
+from smart_terminal.library.panel import LibraryPanel
+
+
+class SmartTerminalApp(QMainWindow):
+    """The main Konsole-like window with smart library + real terminals."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Smart Terminal")
+        self.resize(1400, 900)
+
+        self._terminals: list[TerminalWidget] = []
+
+        self._setup_ui()
+        self._setup_actions()
+        self._setup_menus()
+        self._setup_toolbar()
+
+        # Start with one terminal tab
+        self._new_terminal()
+
+        self.statusBar().showMessage("Ready — Konsole on steroids")
+
+    def _setup_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+
+        main_layout = QHBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # Main horizontal splitter: Library | Terminals
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        main_layout.addWidget(self.splitter)
+
+        # === Left: Command Library (smart grouping) ===
+        self.library_panel = LibraryPanel()
+        self.library_panel.setMinimumWidth(280)
+        self.library_panel.setMaximumWidth(420)
+        self.splitter.addWidget(self.library_panel)
+
+        # === Right: Terminal area ===
+        terminal_container = QWidget()
+        terminal_layout = QVBoxLayout(terminal_container)
+        terminal_layout.setContentsMargins(0, 0, 0, 0)
+        terminal_layout.setSpacing(0)
+
+        self.terminal_tabs = QTabWidget()
+        self.terminal_tabs.setTabsClosable(True)
+        self.terminal_tabs.setMovable(True)
+        self.terminal_tabs.tabCloseRequested.connect(self._close_terminal_tab)
+        self.terminal_tabs.currentChanged.connect(self._on_tab_changed)
+
+        terminal_layout.addWidget(self.terminal_tabs)
+
+        self.splitter.addWidget(terminal_container)
+        self.splitter.setStretchFactor(1, 3)  # Give terminals more space
+
+        # Status bar
+        self.setStatusBar(QStatusBar())
+
+    def _setup_actions(self) -> None:
+        self.new_terminal_action = QAction("&New Terminal", self)
+        self.new_terminal_action.setShortcut(QKeySequence("Ctrl+Shift+T"))
+        self.new_terminal_action.triggered.connect(self._new_terminal)
+
+        self.close_terminal_action = QAction("&Close Terminal", self)
+        self.close_terminal_action.setShortcut(QKeySequence("Ctrl+Shift+W"))
+        self.close_terminal_action.triggered.connect(
+            lambda: self._close_terminal_tab(self.terminal_tabs.currentIndex())
+        )
+
+        self.quit_action = QAction("&Quit", self)
+        self.quit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        self.quit_action.triggered.connect(self.close)
+
+        self.toggle_library_action = QAction("Toggle &Library", self)
+        self.toggle_library_action.setShortcut(QKeySequence("Ctrl+Shift+L"))
+        self.toggle_library_action.setCheckable(True)
+        self.toggle_library_action.setChecked(True)
+        self.toggle_library_action.triggered.connect(self._toggle_library)
+
+    def _setup_menus(self) -> None:
+        menubar = self.menuBar()
+
+        # File menu
+        file_menu = menubar.addMenu("&File")
+        file_menu.addAction(self.new_terminal_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.quit_action)
+
+        # Terminal menu
+        term_menu = menubar.addMenu("&Terminal")
+        term_menu.addAction(self.new_terminal_action)
+        term_menu.addAction(self.close_terminal_action)
+
+        # View menu
+        view_menu = menubar.addMenu("&View")
+        view_menu.addAction(self.toggle_library_action)
+
+    def _setup_toolbar(self) -> None:
+        toolbar = QToolBar("Main Toolbar")
+        toolbar.setIconSize(QSize(18, 18))
+        toolbar.setMovable(False)
+        self.addToolBar(toolbar)
+
+        toolbar.addAction(self.new_terminal_action)
+        toolbar.addSeparator()
+
+        # Placeholder for future actions (settings, search, etc.)
+        toolbar.addWidget(QLabel("  Smart Terminal"))
+
+    def _new_terminal(self) -> None:
+        """Create a new real PTY terminal tab."""
+        term = TerminalWidget(shell="/bin/bash")  # TODO: make configurable
+        term.title_changed.connect(self._update_tab_title)
+
+        index = self.terminal_tabs.addTab(term, "Terminal")
+        self.terminal_tabs.setCurrentIndex(index)
+        self._terminals.append(term)
+
+        # Give the terminal focus immediately
+        term.setFocus()
+
+        # Update status
+        self.statusBar().showMessage(
+            f"New terminal started (tab {index + 1})", 2000
+        )
+
+    def _close_terminal_tab(self, index: int) -> None:
+        if index < 0 or index >= self.terminal_tabs.count():
+            return
+
+        widget = self.terminal_tabs.widget(index)
+        self.terminal_tabs.removeTab(index)
+
+        if widget in self._terminals:
+            self._terminals.remove(widget)
+            widget.cleanup()
+
+        # If no terminals left, offer to create one
+        if self.terminal_tabs.count() == 0:
+            self._new_terminal()
+
+    def _update_tab_title(self, title: str) -> None:
+        """Update the current tab's title when the terminal reports a new title."""
+        sender = self.sender()
+        for i in range(self.terminal_tabs.count()):
+            if self.terminal_tabs.widget(i) is sender:
+                self.terminal_tabs.setTabText(i, title[:30])  # limit length
+                break
+
+    def _on_tab_changed(self, index: int) -> None:
+        if index >= 0:
+            widget = self.terminal_tabs.widget(index)
+            if widget:
+                widget.setFocus()
+
+    def _toggle_library(self, checked: bool) -> None:
+        self.library_panel.setVisible(checked)
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        # Clean up all PTY sessions
+        for term in self._terminals:
+            term.cleanup()
+        event.accept()

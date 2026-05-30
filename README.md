@@ -1,96 +1,88 @@
-# Smart Terminal
+# Smart Terminal — Konsole on Steroids
 
-A modern, intelligent terminal for Linux that **remembers every command you run** and automatically organizes them into a powerful, searchable command library — powered by local LLMs.
+A powerful Linux desktop terminal application with a first-class **smart command library** that automatically saves and intelligently groups every command you run, powered by a small local open-source LLM.
 
-## Vision
+## Design Philosophy
 
-Stop forgetting the perfect one-liner you wrote three weeks ago.
+This is **not** another terminal emulator inside a TUI.
 
-- Every command you execute is automatically saved
-- An LLM (running locally via Ollama) intelligently categorizes and tags it
-- Browse your entire command history by smart groups (git, docker, k8s, python, etc.)
-- Click any command to insert or re-run it
-- Build your own personal "cheat sheet" that grows with you
+It is a real, full-featured terminal experience (using actual PTY) started from a modern desktop GUI, with the smartest command library possible as a core part of the interface — like Konsole / GNOME Terminal / Alacritty, but massively enhanced.
 
-## Current Status (v0.1)
+### Core Principles
 
-This is an early working prototype built with **Textual**.
+- **Real terminals**: Every terminal tab runs a genuine shell via PTY. Full support for interactive programs, colors, cursor movement, etc.
+- **Started from the GUI**: You launch and manage terminals from the application. One cohesive "Konsole on steroids" window.
+- **Smart Library as first-class citizen**: The left sidebar is not an afterthought. It automatically captures, categorizes, and groups your commands using a small local LLM.
+- **No cloud, no Ollama dependency**: Uses a small, fully open-source local model via `llama-cpp-python` (you download one ~2GB GGUF file once).
 
-**Working today:**
-- Beautiful 3-pane TUI (Library | Terminal | Details)
-- Real-feeling command input with history (↑/↓ arrows)
-- Basic built-in `cd` support
-- Automatic persistence to SQLite
-- Background LLM categorization using your local Ollama models
-- Groups auto-generated from LLM output
+## Current Status
 
-**Coming soon:**
-- Real PTY-based command execution (full interactive programs)
-- Clicking commands in the library to paste or run
-- Manual override of categories + custom groups
-- Better search and filtering
-- Command notes / favorites / usage stats
-- Settings screen (choose which Ollama model to use for categorization)
+Early development. Core architecture chosen:
 
-## Getting Started
+- **GUI**: PyQt6 (best for a polished, native-feeling Linux desktop app like Konsole)
+- **Terminals**: Real PTY-based sessions (using `ptyprocess` + `pyte` for emulation + Qt rendering)
+- **Library**: SQLite-backed with automatic LLM categorization + grouping
+- **LLM**: `llama-cpp-python` + a small efficient GGUF model (Gemma-2-2B or Phi-3.5-mini recommended)
 
-### Prerequisites
+## Why This Stack?
 
-- Python 3.11+
-- [Ollama](https://ollama.com) running locally with at least one model
-- (Recommended) A fast model for categorization, e.g. `phi3`, `gemma2:9b`, `qwen2.5:7b`, or whatever you already have
+- **PyQt6**: Allows building a professional, keyboard-driven, highly customizable desktop app that feels like a power-user terminal (tabs, split views, native menus, excellent theming).
+- **Real PTY**: The shells are real. No "terminal in a terminal" compromise.
+- **Small local LLM**: Private, fast enough for categorization, no external services. The model only needs to be good at understanding shell commands for grouping — very small models excel at this.
 
-### Installation
+## Planned Features
+
+- Tabbed real terminals (multiple shells)
+- Powerful searchable command library in a sidebar
+- Automatic save + LLM categorization on every command
+- Smart groups (git, docker, k8s, system, python, etc.) — both auto and user-managed
+- One-click insert or "run in current terminal" from the library
+- Usage stats, favorites, manual overrides
+- Command search with fuzzy matching
+- Export/import of your personal command knowledge base
+- Configurable terminal profiles (shell, font, colors)
+
+## Installation (Development)
 
 ```bash
 cd ~/code/Terminal
-
-# Install dependencies
 uv sync
 
 # Run the app
 uv run smart-terminal
-# or
-uv run python -m terminal.app
 ```
 
-### First Run
+### LLM Setup (for smart grouping)
 
-The first time you launch it will seed a few example commands.
+The smart categorization is optional at first. To enable full auto-grouping:
 
-Start typing real commands. After each one finishes, the app will:
-
-1. Save it to `~/.config/smart-terminal/commands.db`
-2. Send it (in the background) to Ollama for categorization
-3. Update the left library panel with the new group
-
-## Architecture
-
-- `textual` — the entire UI (no Electron nonsense)
-- `ollama` — local LLM client
-- `sqlite3` — zero-config local storage
-- Pydantic models for everything
-
-## Development
+1. Install the optional LLM backend:
 
 ```bash
-uv run textual run --dev src/terminal/app.py
+# On Linux, for best CPU performance:
+CMAKE_ARGS="-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS" \
+uv pip install llama-cpp-python --no-build-isolation
 ```
 
-## Roadmap Ideas
+2. Download a small model (example):
 
-- [ ] Full PTY terminal emulation (vim, htop, fzf, etc. all work)
-- [ ] Fuzzy search across all commands
-- [ ] Command templates with variables
-- [ ] Export / import libraries
-- [ ] "Explain this command" button using LLM
-- [ ] Integration with shell history (`~/.bash_history`)
-- [ ] Remote sync of command libraries (optional)
+```bash
+# Recommended starting point (small + excellent at this task)
+# Download from Hugging Face (e.g. bartowski or TheBloke quantizations)
+mkdir -p ~/.config/smart-terminal/models
+# Then place a .gguf file there, e.g. gemma-2-2b-it.Q4_K_M.gguf
+```
+
+The app will detect available models in settings.
+
+## Roadmap
+
+See issues / future work.
 
 ## License
 
-MIT — do whatever you want with it.
+MIT
 
 ---
 
-Built with ❤️ and way too many forgotten `kubectl` commands.
+Built for people who run hundreds of commands a day and are tired of losing the good ones.
